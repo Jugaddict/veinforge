@@ -6,7 +6,7 @@ export class FactorySimulator {
     return `Added ${type}. Total entities: ${this.entities}`;
   }
 
-  tick(delta: number) {}
+  tick(_delta: number) {}
 
   getEntityCount() { return this.entities; }
 }

@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://veinforge.local/contracts/material.schema.json",
+  "title": "Veinforge Material",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "name", "hardness", "meltingPoint", "tags"],
+  "properties": {
+    "id": { "type": "string", "minLength": 1 },
+    "name": { "type": "string", "minLength": 1 },
+    "hardness": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 10,
+      "description": "Mohs hardness used by tool and workpiece checks."
+    },
+    "meltingPoint": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Melting point in degrees Celsius. Zero means the material chars or stays solid."
+    },
+    "tags": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "uniqueItems": true
+    },
+    "aliases": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "uniqueItems": true
+    }
+  }
+}

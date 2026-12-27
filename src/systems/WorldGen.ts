@@ -16,6 +16,6 @@ export class WorldGenerator {
       const x = (this.seed * (i + 2) * 211) % 700 + 50;
       this.scene.add.rectangle(x, 540, 16, 16, 0xaaaaaa).setInteractive();
     }
-    this.scene.add.text(10, 70, 'World generated (seed 42) - copper (brown), tin (gray)', { color: '#ccc' });
+    this.scene.add.text(10, 96, 'World generated (seed 42) - copper (brown), tin (gray)', { color: '#ccc' });
   }
 }
