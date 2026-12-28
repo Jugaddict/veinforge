@@ -1,0 +1,127 @@
+import {
+  Dir,
+  FactorySimulator,
+  UndergroundRole,
+} from './Factory';
+import { TileId, type WorldData } from './worldData';
+
+const SAMPLE_WIDTH = 16;
+const SAMPLE_HEIGHT = 5;
+
+export interface SampleFactoryResult {
+  originX: number;
+  originY: number;
+  row: number;
+  entityCount: number;
+  message: string;
+}
+
+export interface FactoryPad {
+  originX: number;
+  originY: number;
+  width: number;
+  height: number;
+}
+
+function isOpenTile(data: WorldData, x: number, y: number): boolean {
+  if (x < 0 || y < 0 || x >= data.cols || y >= data.rows) return false;
+  return data.tiles[y]![x] === TileId.Air;
+}
+
+function padIsOpen(data: WorldData, originX: number, originY: number, width: number, height: number): boolean {
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (!isOpenTile(data, originX + x, originY + y)) return false;
+    }
+  }
+  return true;
+}
+
+/** Find a 2D air pad near spawn for free-plane factory placement. */
+export function findFactoryPad(
+  data: WorldData,
+  width = SAMPLE_WIDTH,
+  height = SAMPLE_HEIGHT,
+): FactoryPad {
+  const spawnX = data.spawn.tileX;
+  const spawnY = data.spawn.tileY;
+  let best: (FactoryPad & { score: number }) | null = null;
+
+  const minY = 1;
+  const maxY = Math.max(minY, spawnY - 1);
+  for (let originY = minY; originY <= maxY - height + 1; originY++) {
+    for (let originX = 1; originX <= data.cols - width - 1; originX++) {
+      if (!padIsOpen(data, originX, originY, width, height)) continue;
+      const midX = originX + width / 2;
+      const midY = originY + height / 2;
+      const dist = Math.hypot(midX - spawnX, midY - (spawnY - 2));
+      const coversSpawn =
+        spawnX >= originX && spawnX < originX + width && spawnY - 1 >= originY && spawnY - 1 < originY + height;
+      const score = dist + (coversSpawn ? 20 : 0);
+      if (!best || score < best.score) {
+        best = { originX, originY, width, height, score };
+      }
+    }
+  }
+
+  if (best) return best;
+  return {
+    originX: Math.max(1, Math.min(data.cols - width - 1, spawnX + 3)),
+    originY: Math.max(1, spawnY - height - 1),
+    width,
+    height,
+  };
+}
+
+/**
+ * Place a compact 4-way factory on a free-plane pad near spawn.
+ * Main line runs east; splitter feeds a north lane; assembler sits on the south lane.
+ */
+export function placeSampleFactory(factory: FactorySimulator, data: WorldData): SampleFactoryResult {
+  const pad = findFactoryPad(data, SAMPLE_WIDTH, SAMPLE_HEIGHT);
+  const x = pad.originX;
+  const y = pad.originY + 2;
+
+  const input = factory.placeContainer(x, y);
+  factory.insertIntoContainer(input, 'copper_ore', 24);
+  factory.placeInserter(x + 1, y, Dir.East);
+  factory.placeBelt(x + 2, y, Dir.East);
+  factory.placeBelt(x + 3, y, Dir.East);
+  factory.placeUndergroundBelt(x + 4, y, Dir.East, UndergroundRole.In);
+  factory.placeUndergroundBelt(x + 7, y, Dir.East, UndergroundRole.Out);
+  factory.placeSplitter(x + 8, y, Dir.East);
+
+  factory.placeBelt(x + 9, y, Dir.East);
+  factory.placeInserter(x + 10, y, Dir.East);
+  const smelter = factory.placeSmelter(x + 11, y);
+  factory.insertIntoSmelter(smelter, 'wood', 8);
+  factory.insertIntoSmelter(smelter, 'copper_ore', 2);
+  factory.placeInserter(x + 12, y, Dir.East);
+  factory.placeContainer(x + 13, y);
+
+  factory.placeBelt(x + 8, y - 1, Dir.North);
+  factory.placeBelt(x + 8, y - 2, Dir.East);
+  factory.placeBelt(x + 9, y - 2, Dir.East);
+  factory.placeInserter(x + 10, y - 2, Dir.East);
+  factory.placeContainer(x + 11, y - 2);
+
+  const bronzeChest = factory.placeContainer(x, y + 2);
+  factory.insertIntoContainer(bronzeChest, 'bronze', 8);
+  factory.insertIntoContainer(bronzeChest, 'wood', 8);
+  factory.placeInserter(x + 1, y + 2, Dir.East);
+  factory.placeAssembler(x + 2, y + 2, Dir.East);
+  factory.placeInserter(x + 3, y + 2, Dir.East);
+  factory.placeContainer(x + 4, y + 2);
+
+  factory.placeBelt(x + 14, y, Dir.South);
+  factory.placeBelt(x + 14, y + 1, Dir.South);
+  factory.placeContainer(x + 14, y + 2);
+
+  return {
+    originX: x,
+    originY: y,
+    row: y,
+    entityCount: factory.getEntityCount(),
+    message: `Sample factory running at tile ${x},${y}  ·  ${factory.getEntityCount()} machines`,
+  };
+}

@@ -10,6 +10,8 @@ import {
   type SeedInput
 } from '../systems/WorldGen';
 import { FactorySimulator } from '../systems/Factory';
+import { FactoryRenderer } from '../systems/FactoryRenderer';
+import { placeSampleFactory } from '../systems/FactoryLayout';
 import { CraftingPanel } from '../ui/CraftingPanel';
 import { useCrafting } from '../ui/useCrafting';
 
@@ -24,11 +26,13 @@ export class GameScene extends Phaser.Scene {
   private craftingPanel?: CraftingPanel;
   private world?: WorldGenerator;
   private factory = new FactorySimulator();
+  private factoryRenderer?: FactoryRenderer;
   private inventory: Record<string, number> = { copper: 0, tin: 0, wood: 0 };
   private hudSeed?: Phaser.GameObjects.Text;
   private hudInventory?: Phaser.GameObjects.Text;
   private hudPrompt?: Phaser.GameObjects.Text;
   private hudStatus?: Phaser.GameObjects.Text;
+  private hudFactory?: Phaser.GameObjects.Text;
   private movementHud?: Phaser.GameObjects.Text;
   private lastLandingText = 'none';
   private interactKey?: Phaser.Input.Keyboard.Key;
@@ -41,6 +45,8 @@ export class GameScene extends Phaser.Scene {
     this.events.off('world-harvest');
     this.events.off('world-salvage');
     this.factory = new FactorySimulator();
+    this.factoryRenderer?.destroy();
+    this.factoryRenderer = undefined;
     this.inventory = { copper: 0, tin: 0, wood: 0 };
     this.lastLandingText = 'none';
 
@@ -119,7 +125,11 @@ export class GameScene extends Phaser.Scene {
         }
       }
     ], 118);
-    this.add.text(10, 210, this.factory.addMachine('smelter'), { color: '#cfe0ff' }).setScrollFactor(0).setDepth(20);
+    const sample = placeSampleFactory(this.factory, worldData);
+    this.factoryRenderer = new FactoryRenderer(this, this.factory, undefined, 'topdown');
+    this.hudFactory = this.add.text(10, 210, sample.message, { color: '#cfe0ff', fontSize: '12px' })
+      .setScrollFactor(0)
+      .setDepth(20);
 
     this.hudSeed = this.add.text(430, 16, '', {
       color: '#f4f0e6',
@@ -159,7 +169,9 @@ export class GameScene extends Phaser.Scene {
   update(_time: number, delta: number) {
     this.movement?.update(delta);
     this.factory.tick(delta);
+    this.factoryRenderer?.sync();
     this.refreshMovementHud();
+    this.refreshFactoryHud();
 
     const player = this.movement?.getPlayer();
     if (player && this.world) {
@@ -222,6 +234,15 @@ export class GameScene extends Phaser.Scene {
     this.hudSeed?.setText(`World seed ${seedLabel}  ·  copper nodes ${copper}  ·  tin nodes ${tin}  ·  salvage ${salvage}`);
     this.hudInventory?.setText(
       `Inventory  copper ${this.inventory.copper ?? 0}  tin ${this.inventory.tin ?? 0}  wood ${this.inventory.wood ?? 0}`
+    );
+  }
+
+  private refreshFactoryHud() {
+    if (!this.hudFactory) return;
+    const stats = this.factory.getTickStats();
+    this.hudFactory.setText(
+      `Factory  entities ${stats.entityCount}  awake belts ${stats.awakeBelts}  ` +
+        `smelters ${stats.awakeSmelters}  assemblers ${stats.awakeAssemblers}  tick ${stats.simMs.toFixed(2)}ms`
     );
   }
 
