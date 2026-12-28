@@ -14,6 +14,8 @@ export const WATER_TILE_ID = 4;
 export const SAND_TILE_ID = 3;
 export const CLAY_TILE_ID = 7;
 export const CAVE_TILE_ID = 12;
+export const BOULDER_TILE_ID = 11;
+export const CLIFF_TILE_ID = 12;
 
 /** Hitch / tab-out spikes are clamped so sprinting cannot skip a tile. */
 export const MAX_DELTA_MS = 50;
@@ -231,7 +233,7 @@ export function isWaterTile(tile: number): boolean {
 }
 
 export function isRoughTile(tile: number): boolean {
-  return tile === SAND_TILE_ID || tile === CLAY_TILE_ID || tile === CAVE_TILE_ID;
+  return tile === SAND_TILE_ID || tile === CLAY_TILE_ID || tile === CAVE_TILE_ID || tile === BOULDER_TILE_ID;
 }
 
 export function facingFromVector(x: number, y: number, fallback: Facing = 's'): Facing {

@@ -29,6 +29,7 @@ export { DEFAULT_MOVEMENT_CONFIG, createMovementState, stepMovementInPlace };
 
 export interface MovementTerrain {
   isSolidAt(worldX: number, worldY: number): boolean;
+  isBlockedAt?(worldX: number, worldY: number): boolean;
   getTileAt(worldX: number, worldY: number): number;
   getWorldSize?(): { width: number; height: number };
   getGroundLayer?(): Phaser.Tilemaps.TilemapLayer | undefined;
@@ -55,7 +56,8 @@ const FX_POOL_SIZE = 24;
 const DUST_KEY = 'vf-fx-dust';
 const RIPPLE_KEY = 'vf-fx-ripple';
 const FX_CULL_PAD = 48;
-const SOLID_TILE_INDEXES = [0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11];
+/** Top-down WorldGen blocked tiles: water, boulder, cliff. Grass and dirt stay walkable. */
+const BLOCKED_TILE_INDEXES = [4, 11, 12];
 
 const PALETTE = {
   hat: 0xc46a22,
@@ -346,11 +348,12 @@ export class MovementController {
   private markTilemapCollision() {
     const layer = this.world.terrain?.getGroundLayer?.();
     if (!layer) return;
-    layer.setCollision(SOLID_TILE_INDEXES);
+    layer.setCollision(BLOCKED_TILE_INDEXES);
   }
 
   private solidAt(x: number, y: number): boolean {
     const terrain = this.world.terrain;
+    if (terrain?.isBlockedAt) return terrain.isBlockedAt(x, y);
     if (terrain?.isSolidAt(x, y)) return true;
     const layer = terrain?.getGroundLayer?.();
     if (!layer) return false;
@@ -358,8 +361,8 @@ export class MovementController {
     if (!tile) return false;
     if (tile.collides) return true;
     const index = tile.index;
-    for (let i = 0; i < SOLID_TILE_INDEXES.length; i++) {
-      if (SOLID_TILE_INDEXES[i] === index) return true;
+    for (let i = 0; i < BLOCKED_TILE_INDEXES.length; i++) {
+      if (BLOCKED_TILE_INDEXES[i] === index) return true;
     }
     return false;
   }
