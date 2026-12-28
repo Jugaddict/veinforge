@@ -1,18 +1,19 @@
 {
   "compilerOptions": {
     "target": "ES2022",
+    "useDefineForClassFields": true,
     "module": "ESNext",
-    "moduleResolution": "bundler",
-    "strict": true,
-    "skipLibCheck": true,
-    "noEmit": true,
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
-    "types": [],
+    "skipLibCheck": true,
+    "moduleResolution": "bundler",
     "isolatedModules": true,
-    "verbatimModuleSyntax": false,
-    "allowImportingTsExtensions": true,
-    "noUnusedLocals": false,
-    "noUnusedParameters": false
+    "moduleDetection": "force",
+    "noEmit": true,
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    "allowImportingTsExtensions": true
   },
-  "include": ["src", "scripts"]
+  "include": ["src", "scripts", "tests", "vite.config.ts"]
 }

@@ -6,6 +6,7 @@ export interface CraftResult {
 
 export class CraftingEngine {
   craft(inputs: string[], heat: number, toolHardness: number): CraftResult {
+    void toolHardness;
     if (inputs.includes('copper') && inputs.includes('tin') && heat > 1000) {
       return { success: true, message: 'Copper and tin alloyed into bronze under heat.', output: 'bronze' };
     }

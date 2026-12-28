@@ -79,7 +79,7 @@ export class GameScene extends Phaser.Scene {
 
   update(_time: number, delta: number) {
     this.movement?.update(delta);
-    this.factory.tick(this.game.loop.delta);
+    this.factory.tick(delta);
 
     const player = this.movement?.getPlayer();
     if (player && this.world) {
@@ -108,6 +108,7 @@ export class GameScene extends Phaser.Scene {
 
   getWorld() { return this.world; }
   getInventory() { return { ...this.inventory }; }
+  getFactory() { return this.factory; }
 
   private applyHarvest(result: HarvestResult) {
     if (result.ok && result.kind) {
