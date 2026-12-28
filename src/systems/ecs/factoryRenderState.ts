@@ -1,0 +1,43 @@
+import type { F32, I16, I32, U8, U16 } from './typedArrays';
+
+export interface FactoryRenderState {
+  count: number;
+  liveCount: number;
+  kind: U8;
+  posX: I16;
+  posY: I16;
+  dir: U8;
+  layer: U8;
+  alive: U8;
+  visible: U8;
+  beltCount: U8;
+  beltItem: U16;
+  beltPos: F32;
+  beltStalled: U8;
+  smeltIn: U16;
+  smeltInCount: U16;
+  smeltOut: U16;
+  smeltOutCount: U16;
+  smeltProgress: F32;
+  smeltHeat: F32;
+  smeltBurn: U16;
+  smeltStalled: U8;
+  insPhase: U8;
+  insSwing: U8;
+  insHeld: U16;
+  insHeldCount: U8;
+  insStalled: U8;
+  chestItem: U16;
+  chestCount: U16;
+  splitCursor: U8;
+  ugRole: U8;
+  ugPair: I32;
+  asmItem: U16;
+  asmCount: U16;
+  asmOut: U16;
+  asmOutCount: U16;
+  asmProgress: F32;
+  asmBurn: U16;
+  asmPowered: U8;
+  asmStalled: U8;
+}

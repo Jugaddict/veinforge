@@ -186,6 +186,7 @@ describe('fuel and station heat gating', () => {
 describe('tool crafting and hardness progression', () => {
   it('crafts a bronze pickaxe into the bag without consuming the mold or tongs', () => {
     const { inventory, workshop, session } = setup();
+    inventory.addTool('stone_anvil');
     inventory.add('bronze', 1);
     inventory.add('charcoal', 1);
     workshop.unlock('furnace');

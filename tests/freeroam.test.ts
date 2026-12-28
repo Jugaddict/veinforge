@@ -7,6 +7,7 @@ import {
 } from '../src/systems/freeRoam';
 import { generateWorldData } from '../src/systems/worldData';
 
+
 describe('top-down free roam', () => {
   it('moves on both X and Y without gravity or jump', () => {
     let state = createFreeRoamState();
@@ -25,6 +26,7 @@ describe('top-down free roam', () => {
     const world = generateWorldData(42);
     expect(world.rows).toBeGreaterThan(30);
     expect(world.spawn.tileY).toBeGreaterThan(8);
+    expect(world.cols).toBeGreaterThan(30);
     const starter = world.nodes.filter((node) => node.richness === 'starter');
     expect(starter.length).toBeGreaterThanOrEqual(2);
     for (const node of starter) {

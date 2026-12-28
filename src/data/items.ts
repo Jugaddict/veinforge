@@ -1,6 +1,6 @@
-import { materials } from './materials';
-import { stations } from './stations';
-import { tools } from './tools';
+import { materials } from './materials.ts';
+import { stations } from './stations.ts';
+import { tools } from './tools.ts';
 
 export interface Item {
   id: string;

@@ -31,7 +31,7 @@ const STARTER_COUNTS: Record<string, number> = {
   stone: 12
 };
 
-const STARTER_TOOLS = ['stone_pickaxe', 'copper_tongs', 'clay_crucible', 'clay_mold', 'stone_anvil'];
+const STARTER_TOOLS = ['stone_pickaxe', 'copper_tongs', 'clay_crucible', 'clay_mold'];
 
 export class Inventory {
   private slots: Array<InventorySlot | null> = Array.from({ length: INVENTORY_SIZE }, () => null);

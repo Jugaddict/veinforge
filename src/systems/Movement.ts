@@ -1,24 +1,39 @@
 import Phaser from 'phaser';
 import {
   DEFAULT_MOVEMENT_CONFIG,
+  clampDeltaMs,
+  copyMovementState,
+  createMovePose,
+  createMovementContacts,
+  createMovementInput,
   createMovementState,
   isRoughTile,
   isWaterTile,
-  stepMovement,
+  overlapsSolidBody,
+  resolveFreeRoamMove,
+  stepMovementInPlace,
+  writeMovementContacts,
+  writeMovementInput,
   type Facing,
   type MovementConfig,
   type MovementContacts,
   type MovementInput,
   type MovementState,
+  type MovePose,
+  type SolidSampler,
+  type WorldBounds,
 } from './movementSim';
 
 export type { Facing, MovementConfig, MovementContacts, MovementInput, MovementState };
-export { DEFAULT_MOVEMENT_CONFIG, createMovementState, stepMovement };
+export { DEFAULT_MOVEMENT_CONFIG, createMovementState, stepMovementInPlace };
 
 export interface MovementTerrain {
   isSolidAt(worldX: number, worldY: number): boolean;
+  isBlockedAt?(worldX: number, worldY: number): boolean;
   getTileAt(worldX: number, worldY: number): number;
   getWorldSize?(): { width: number; height: number };
+  getGroundLayer?(): Phaser.Tilemaps.TilemapLayer | undefined;
+  getGroundColliders?(): Phaser.Physics.Arcade.StaticGroup | undefined;
 }
 
 export interface MovementWorld {
@@ -28,9 +43,21 @@ export interface MovementWorld {
 }
 
 type BodyArcade = Phaser.Physics.Arcade.Body;
+type FxSprite = Phaser.GameObjects.Image & {
+  body: Phaser.Physics.Arcade.Body | Phaser.Physics.Arcade.StaticBody | null;
+  vfAge: number;
+  vfLife: number;
+};
+type FxKind = 'dust' | 'ripple';
 
 const PLAYER_SIZE = 22;
 const TEXTURE_SIZE = 32;
+const FX_POOL_SIZE = 24;
+const DUST_KEY = 'vf-fx-dust';
+const RIPPLE_KEY = 'vf-fx-ripple';
+const FX_CULL_PAD = 48;
+/** Top-down WorldGen blocked tiles: water, boulder, cliff. Grass and dirt stay walkable. */
+const BLOCKED_TILE_INDEXES = [4, 11, 12];
 
 const PALETTE = {
   hat: 0xc46a22,
@@ -49,19 +76,45 @@ export class MovementController {
   private scene: Phaser.Scene;
   private player: Phaser.Physics.Arcade.Sprite;
   private cursors: Phaser.Types.Input.Keyboard.CursorKeys;
+  private wasd: {
+    W: Phaser.Input.Keyboard.Key;
+    A: Phaser.Input.Keyboard.Key;
+    S: Phaser.Input.Keyboard.Key;
+    D: Phaser.Input.Keyboard.Key;
+  };
   private keys: Record<string, Phaser.Input.Keyboard.Key>;
   private config: MovementConfig;
   private state: MovementState;
   private world: MovementWorld = {};
   private lastContacts: MovementContacts;
-  private dust: Phaser.GameObjects.GameObject[] = [];
+  private inputScratch: MovementInput;
+  private contactScratch: MovementContacts;
+  private poseScratch: MovePose;
+  private boundsScratch: WorldBounds;
+  private sampler: SolidSampler;
+  private dustPool: Phaser.GameObjects.Group;
+  private ripplePool: Phaser.GameObjects.Group;
+  private dustSprites: FxSprite[] = [];
+  private rippleSprites: FxSprite[] = [];
   private stepMs = 0;
+  private lastTextureKey = '';
 
   constructor(scene: Phaser.Scene, x: number, y: number, config: MovementConfig = DEFAULT_MOVEMENT_CONFIG) {
     this.scene = scene;
     this.config = config;
     this.state = createMovementState();
+    this.inputScratch = createMovementInput();
+    this.contactScratch = createMovementContacts();
+    this.lastContacts = createMovementContacts();
+    this.poseScratch = createMovePose(x, y);
+    this.boundsScratch = { left: 0, top: 0, right: 0, bottom: 0 };
+    this.sampler = {
+      isSolidAt: (worldX: number, worldY: number) => this.solidAt(worldX, worldY),
+    };
     this.ensurePlayerTextures();
+    this.ensureFxTextures();
+    this.dustPool = this.createFxPool(DUST_KEY, this.dustSprites);
+    this.ripplePool = this.createFxPool(RIPPLE_KEY, this.rippleSprites);
 
     this.player = scene.physics.add.sprite(x, y, this.textureKey('s', false, false));
     this.player.setOrigin(0.5, 0.5);
@@ -77,26 +130,31 @@ export class MovementController {
     body.updateFromGameObject();
 
     const keyboard = scene.input.keyboard!;
+    this.wasd = keyboard.addKeys('W,A,S,D') as {
+      W: Phaser.Input.Keyboard.Key;
+      A: Phaser.Input.Keyboard.Key;
+      S: Phaser.Input.Keyboard.Key;
+      D: Phaser.Input.Keyboard.Key;
+    };
     this.cursors = keyboard.createCursorKeys();
     this.keys = keyboard.addKeys({
-      a: Phaser.Input.Keyboard.KeyCodes.A,
-      d: Phaser.Input.Keyboard.KeyCodes.D,
-      w: Phaser.Input.Keyboard.KeyCodes.W,
-      s: Phaser.Input.Keyboard.KeyCodes.S,
       shift: Phaser.Input.Keyboard.KeyCodes.SHIFT,
       ctrl: Phaser.Input.Keyboard.KeyCodes.CTRL,
       c: Phaser.Input.Keyboard.KeyCodes.C,
     }) as Record<string, Phaser.Input.Keyboard.Key>;
+    keyboard.addCapture('W,A,S,D,SPACE,SHIFT,UP,DOWN,LEFT,RIGHT');
 
-    this.lastContacts = this.readContacts(0, 0);
+    this.readContactsInto(this.lastContacts, 0, 0);
     this.unstickFromTerrain();
   }
 
   bindWorld(world: MovementWorld) {
     this.unbindWorld();
     this.world = world;
+    this.syncWorldBounds();
+    this.markTilemapCollision();
     this.unstickFromTerrain();
-    this.lastContacts = this.readContacts(0, 0);
+    this.readContactsInto(this.lastContacts, 0, 0);
   }
 
   unbindWorld() {
@@ -104,32 +162,37 @@ export class MovementController {
   }
 
   respawn(x: number, y: number) {
-    this.state = createMovementState();
+    copyMovementState(this.state, createMovementState());
     this.player.setPosition(x, y);
     this.player.setVelocity(0, 0);
     this.player.setTexture(this.textureKey('s', false, false));
+    this.lastTextureKey = this.player.texture.key;
     this.player.setScale(1);
+    this.stepMs = 0;
+    this.recycleAllFx();
+    this.syncWorldBounds();
     this.unstickFromTerrain();
-    this.lastContacts = this.readContacts(0, 0);
+    this.readContactsInto(this.lastContacts, 0, 0);
   }
 
   update(delta?: number) {
-    const dtMs = delta ?? this.scene.game.loop.delta;
-    const dt = Math.max(0, dtMs) / 1000;
-    const input = this.readInput();
-    const preview = this.readContacts(this.state.vx, this.state.vy);
-    const result = stepMovement(this.state, preview, input, dtMs, this.config);
-    this.state = result.state;
+    const dtMs = clampDeltaMs(delta ?? this.scene.game.loop.delta);
+    const dt = dtMs / 1000;
+    this.readInputInto(this.inputScratch);
+    this.readContactsInto(this.contactScratch, this.state.vx, this.state.vy);
+    stepMovementInPlace(this.state, this.contactScratch, this.inputScratch, dtMs, this.config);
 
-    this.moveWithCollision(result.vx, result.vy, dt);
-    this.lastContacts = this.readContacts(this.state.vx, this.state.vy);
+    this.moveWithCollision(this.state.vx, this.state.vy, dt);
+    this.readContactsInto(this.lastContacts, this.state.vx, this.state.vy);
     this.syncVisuals(dtMs);
+    this.tickFx(dtMs);
     this.player.setVelocity(0, 0);
   }
 
   destroy() {
-    for (const puff of this.dust) puff.destroy();
-    this.dust = [];
+    this.recycleAllFx();
+    this.dustPool.destroy(true);
+    this.ripplePool.destroy(true);
     this.player.destroy();
   }
 
@@ -174,33 +237,77 @@ export class MovementController {
     g.destroy();
   }
 
-  private readInput(): MovementInput {
-    const left = this.cursors.left.isDown || this.keys.a.isDown;
-    const right = this.cursors.right.isDown || this.keys.d.isDown;
-    const up = this.cursors.up.isDown || this.keys.w.isDown;
-    const down = this.cursors.down.isDown || this.keys.s.isDown;
-    return {
-      moveX: (right ? 1 : 0) - (left ? 1 : 0),
-      moveY: (down ? 1 : 0) - (up ? 1 : 0),
-      sprint: this.keys.shift.isDown,
-      crouch: this.keys.ctrl.isDown || this.keys.c.isDown,
-    };
+  private ensureFxTextures() {
+    if (!this.scene.textures.exists(DUST_KEY)) {
+      const g = this.scene.make.graphics({ x: 0, y: 0 });
+      g.fillStyle(0x8d7656, 0.7);
+      g.fillEllipse(8, 5, 12, 7);
+      g.generateTexture(DUST_KEY, 16, 10);
+      g.destroy();
+    }
+    if (!this.scene.textures.exists(RIPPLE_KEY)) {
+      const g = this.scene.make.graphics({ x: 0, y: 0 });
+      g.lineStyle(1.5, 0xb7c9ce, 0.85);
+      g.strokeEllipse(10, 6, 16, 8);
+      g.fillStyle(0x7f9aa3, 0.28);
+      g.fillEllipse(10, 6, 14, 7);
+      g.generateTexture(RIPPLE_KEY, 20, 12);
+      g.destroy();
+    }
   }
 
-  private readContacts(vx: number, vy: number): MovementContacts {
+  private createFxPool(textureKey: string, cache: FxSprite[]): Phaser.GameObjects.Group {
+    const group = this.scene.add.group({
+      maxSize: FX_POOL_SIZE,
+      classType: Phaser.GameObjects.Image,
+      runChildUpdate: false,
+    });
+    for (let i = 0; i < FX_POOL_SIZE; i++) {
+      const sprite = this.scene.add.image(-9999, -9999, textureKey) as FxSprite;
+      this.scene.physics.add.existing(sprite);
+      const body = sprite.body as Phaser.Physics.Arcade.Body;
+      body.setAllowGravity(false);
+      body.enable = false;
+      sprite.setDepth(9);
+      sprite.setActive(false);
+      sprite.setVisible(false);
+      sprite.vfAge = 0;
+      sprite.vfLife = 220;
+      group.add(sprite);
+      cache.push(sprite);
+    }
+    return group;
+  }
+
+  private readInputInto(target: MovementInput) {
+    const left = this.wasd.A.isDown || this.cursors.left.isDown;
+    const right = this.wasd.D.isDown || this.cursors.right.isDown;
+    const up = this.wasd.W.isDown || this.cursors.up.isDown;
+    const down = this.wasd.S.isDown || this.cursors.down.isDown;
+    writeMovementInput(
+      target,
+      (right ? 1 : 0) - (left ? 1 : 0),
+      (down ? 1 : 0) - (up ? 1 : 0),
+      this.keys.shift.isDown,
+      this.keys.ctrl.isDown || this.keys.c.isDown,
+    );
+  }
+
+  private readContactsInto(target: MovementContacts, vx: number, vy: number) {
     const radius = this.config.radius;
     const x = this.player.x;
     const y = this.player.y;
-    return {
-      blockedLeft: this.blockedAt(x - radius - 1, y) || (vx < 0 && this.blockedAt(x - radius - 2, y)),
-      blockedRight: this.blockedAt(x + radius + 1, y) || (vx > 0 && this.blockedAt(x + radius + 2, y)),
-      blockedUp: this.blockedAt(x, y - radius - 1) || (vy < 0 && this.blockedAt(x, y - radius - 2)),
-      blockedDown: this.blockedAt(x, y + radius + 1) || (vy > 0 && this.blockedAt(x, y + radius + 2)),
-      inWater: this.sampleTile(x, y, isWaterTile),
-      roughTerrain: this.sampleTile(x, y, isRoughTile),
+    writeMovementContacts(
+      target,
+      this.blockedAt(x - radius - 1, y) || (vx < 0 && this.blockedAt(x - radius - 2, y)),
+      this.blockedAt(x + radius + 1, y) || (vx > 0 && this.blockedAt(x + radius + 2, y)),
+      this.blockedAt(x, y - radius - 1) || (vy < 0 && this.blockedAt(x, y - radius - 2)),
+      this.blockedAt(x, y + radius + 1) || (vy > 0 && this.blockedAt(x, y + radius + 2)),
+      this.sampleTile(x, y, isWaterTile),
+      this.sampleTile(x, y, isRoughTile),
       x,
       y,
-    };
+    );
   }
 
   private sampleTile(x: number, y: number, predicate: (tile: number) => boolean): boolean {
@@ -215,48 +322,74 @@ export class MovementController {
     );
   }
 
-  private blockedAt(x: number, y: number): boolean {
+  private writeBounds(target: WorldBounds): WorldBounds {
+    const size = this.world.terrain?.getWorldSize?.();
+    if (size) {
+      target.left = 0;
+      target.top = 0;
+      target.right = size.width;
+      target.bottom = size.height;
+      return target;
+    }
     const bounds = this.scene.physics.world.bounds;
+    target.left = bounds.left;
+    target.top = bounds.top;
+    target.right = bounds.right;
+    target.bottom = bounds.bottom;
+    return target;
+  }
+
+  private syncWorldBounds() {
+    const size = this.world.terrain?.getWorldSize?.();
+    if (!size) return;
+    this.scene.physics.world.setBounds(0, 0, size.width, size.height);
+  }
+
+  private markTilemapCollision() {
+    const layer = this.world.terrain?.getGroundLayer?.();
+    if (!layer) return;
+    layer.setCollision(BLOCKED_TILE_INDEXES);
+  }
+
+  private solidAt(x: number, y: number): boolean {
+    const terrain = this.world.terrain;
+    if (terrain?.isBlockedAt) return terrain.isBlockedAt(x, y);
+    if (terrain?.isSolidAt(x, y)) return true;
+    const layer = terrain?.getGroundLayer?.();
+    if (!layer) return false;
+    const tile = layer.getTileAtWorldXY(x, y);
+    if (!tile) return false;
+    if (tile.collides) return true;
+    const index = tile.index;
+    for (let i = 0; i < BLOCKED_TILE_INDEXES.length; i++) {
+      if (BLOCKED_TILE_INDEXES[i] === index) return true;
+    }
+    return false;
+  }
+
+  private blockedAt(x: number, y: number): boolean {
+    const bounds = this.writeBounds(this.boundsScratch);
     if (x < bounds.left + 2 || x > bounds.right - 2 || y < bounds.top + 2 || y > bounds.bottom - 2) {
       return true;
     }
-    return Boolean(this.world.terrain?.isSolidAt(x, y));
+    return this.solidAt(x, y);
   }
 
   private overlapsSolid(x: number, y: number): boolean {
-    const r = this.config.radius;
-    return (
-      this.blockedAt(x, y) ||
-      this.blockedAt(x - r, y - r) ||
-      this.blockedAt(x + r, y - r) ||
-      this.blockedAt(x - r, y + r) ||
-      this.blockedAt(x + r, y + r) ||
-      this.blockedAt(x, y - r) ||
-      this.blockedAt(x, y + r) ||
-      this.blockedAt(x - r, y) ||
-      this.blockedAt(x + r, y)
-    );
+    return overlapsSolidBody(this.sampler, x, y, this.config.radius, this.writeBounds(this.boundsScratch));
   }
 
   private moveWithCollision(vx: number, vy: number, dt: number) {
-    const nextX = this.player.x + vx * dt;
-    if (!this.overlapsSolid(nextX, this.player.y)) {
-      this.player.x = nextX;
-    } else {
-      this.state.vx = 0;
-    }
-
-    const nextY = this.player.y + vy * dt;
-    if (!this.overlapsSolid(this.player.x, nextY)) {
-      this.player.y = nextY;
-    } else {
-      this.state.vy = 0;
-    }
-
-    const bounds = this.scene.physics.world.bounds;
-    const r = this.config.radius;
-    this.player.x = Phaser.Math.Clamp(this.player.x, bounds.left + r, bounds.right - r);
-    this.player.y = Phaser.Math.Clamp(this.player.y, bounds.top + r, bounds.bottom - r);
+    const pose = this.poseScratch;
+    pose.x = this.player.x;
+    pose.y = this.player.y;
+    pose.vx = vx;
+    pose.vy = vy;
+    resolveFreeRoamMove(pose, dt, this.config.radius, this.sampler, this.writeBounds(this.boundsScratch));
+    this.player.x = pose.x;
+    this.player.y = pose.y;
+    this.state.vx = pose.vx;
+    this.state.vy = pose.vy;
     this.body().updateFromGameObject();
   }
 
@@ -281,8 +414,12 @@ export class MovementController {
     const crouching = this.state.crouching;
     const sprinting = this.state.sprinting;
     const key = this.textureKey(this.state.facing, crouching, sprinting);
-    if (this.player.texture.key !== key) this.player.setTexture(key);
-    this.player.setScale(crouching ? 0.86 : 1);
+    if (this.lastTextureKey !== key) {
+      this.player.setTexture(key);
+      this.lastTextureKey = key;
+    }
+    const scale = crouching ? 0.86 : 1;
+    if (this.player.scaleX !== scale) this.player.setScale(scale);
 
     const speed = Math.hypot(this.state.vx, this.state.vy);
     if (speed < 18) return;
@@ -290,52 +427,123 @@ export class MovementController {
     const cadence = sprinting ? 140 : crouching ? 260 : 190;
     if (this.stepMs < cadence) return;
     this.stepMs = 0;
-    if (this.lastContacts.inWater) {
-      this.spawnRipple();
-    } else {
-      this.spawnFootDust();
+    if (!this.isPlayerOnScreen()) return;
+    if (this.lastContacts.inWater) this.spawnRipple();
+    else this.spawnFootDust();
+  }
+
+  private isPlayerOnScreen(): boolean {
+    const cam = this.scene.cameras.main;
+    const x = this.player.x;
+    const y = this.player.y;
+    return (
+      x >= cam.worldView.x - FX_CULL_PAD &&
+      x <= cam.worldView.x + cam.worldView.width + FX_CULL_PAD &&
+      y >= cam.worldView.y - FX_CULL_PAD &&
+      y <= cam.worldView.y + cam.worldView.height + FX_CULL_PAD
+    );
+  }
+
+  private acquireFx(group: Phaser.GameObjects.Group, cache: FxSprite[]): FxSprite | undefined {
+    const dead = group.getFirstDead(false) as FxSprite | null;
+    if (dead) return dead;
+
+    let oldest: FxSprite | undefined;
+    let oldestAge = -1;
+    for (let i = 0; i < cache.length; i++) {
+      const sprite = cache[i]!;
+      if (sprite.vfAge > oldestAge) {
+        oldestAge = sprite.vfAge;
+        oldest = sprite;
+      }
+    }
+    return oldest;
+  }
+
+  private activateFx(group: Phaser.GameObjects.Group, cache: FxSprite[], kind: FxKind, x: number, y: number, life: number) {
+    const sprite = this.acquireFx(group, cache);
+    if (!sprite) return;
+    sprite.setPosition(x, y);
+    sprite.setAlpha(kind === 'dust' ? 0.55 : 0.5);
+    sprite.setScale(1);
+    sprite.setActive(true);
+    sprite.setVisible(true);
+    sprite.vfAge = 0;
+    sprite.vfLife = life;
+    const body = sprite.body as Phaser.Physics.Arcade.Body | null;
+    if (body) {
+      body.enable = true;
+      body.reset(x, y);
+      body.setAllowGravity(false);
+      body.setVelocity(0, 0);
     }
   }
 
   private spawnFootDust() {
-    const puff = this.scene.add.ellipse(
+    this.activateFx(
+      this.dustPool,
+      this.dustSprites,
+      'dust',
       this.player.x - this.state.vx * 0.03,
       this.player.y - this.state.vy * 0.03 + 6,
-      7,
-      4,
-      0x8d7656,
-      0.55,
+      220,
     );
-    puff.setDepth(9);
-    this.dust.push(puff);
-    this.scene.tweens.add({
-      targets: puff,
-      alpha: 0,
-      scaleX: 1.4,
-      duration: 220,
-      onComplete: () => {
-        puff.destroy();
-        this.dust = this.dust.filter((entry) => entry !== puff);
-      },
-    });
   }
 
   private spawnRipple() {
-    const ripple = this.scene.add.ellipse(this.player.x, this.player.y + 4, 10, 5, 0x7f9aa3, 0.45);
-    ripple.setStrokeStyle(1, 0xb7c9ce, 0.5);
-    ripple.setDepth(9);
-    this.dust.push(ripple);
-    this.scene.tweens.add({
-      targets: ripple,
-      scaleX: 1.8,
-      scaleY: 1.6,
-      alpha: 0,
-      duration: 280,
-      onComplete: () => {
-        ripple.destroy();
-        this.dust = this.dust.filter((entry) => entry !== ripple);
-      },
-    });
+    this.activateFx(this.ripplePool, this.rippleSprites, 'ripple', this.player.x, this.player.y + 4, 280);
+  }
+
+  private tickFxGroup(cache: FxSprite[], kind: FxKind, dtMs: number) {
+    const cam = this.scene.cameras.main;
+    const view = cam.worldView;
+    for (let i = 0; i < cache.length; i++) {
+      const sprite = cache[i]!;
+      if (!sprite.active) continue;
+      const offscreen =
+        sprite.x < view.x - FX_CULL_PAD ||
+        sprite.x > view.x + view.width + FX_CULL_PAD ||
+        sprite.y < view.y - FX_CULL_PAD ||
+        sprite.y > view.y + view.height + FX_CULL_PAD;
+      if (offscreen) {
+        this.releaseFx(sprite);
+        continue;
+      }
+      sprite.vfAge += dtMs;
+      const t = sprite.vfAge / sprite.vfLife;
+      if (t >= 1) {
+        this.releaseFx(sprite);
+        continue;
+      }
+      sprite.setAlpha((kind === 'dust' ? 0.55 : 0.5) * (1 - t));
+      if (kind === 'dust') sprite.setScale(1 + 0.4 * t, 1 + 0.15 * t);
+      else sprite.setScale(1 + 0.8 * t, 1 + 0.6 * t);
+    }
+  }
+
+  private tickFx(dtMs: number) {
+    this.tickFxGroup(this.dustSprites, 'dust', dtMs);
+    this.tickFxGroup(this.rippleSprites, 'ripple', dtMs);
+  }
+
+  private releaseFx(sprite: FxSprite) {
+    sprite.setActive(false);
+    sprite.setVisible(false);
+    sprite.vfAge = 0;
+    const body = sprite.body as Phaser.Physics.Arcade.Body | null;
+    if (body) {
+      body.stop();
+      body.enable = false;
+    }
+  }
+
+  private recycleCache(cache: FxSprite[]) {
+    for (let i = 0; i < cache.length; i++) this.releaseFx(cache[i]!);
+  }
+
+  private recycleAllFx() {
+    this.recycleCache(this.dustSprites);
+    this.recycleCache(this.rippleSprites);
   }
 }
 

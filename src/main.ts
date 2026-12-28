@@ -2,11 +2,11 @@ import Phaser from 'phaser';
 import { GameScene } from './scenes/GameScene';
 
 const config: Phaser.Types.Core.GameConfig = {
-  // AUTO prefers WebGL and falls back to Canvas when WebGL is unavailable.
-  type: Phaser.AUTO,
-  width: 1280,
-  height: 780,
-  backgroundColor: '#1a1612',
+  // Prefer WebGL; AUTO keeps a Canvas fallback if WebGL is unavailable.
+  type: Phaser.WEBGL,
+  width: 800,
+  height: 600,
+  backgroundColor: '#6d7c82',
   render: {
     antialias: false,
     pixelArt: true,

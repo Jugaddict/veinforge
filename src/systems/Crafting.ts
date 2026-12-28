@@ -54,6 +54,52 @@ export class CraftingEngine {
     });
   }
 
+  /** Allocation-free bronze alloy check used by factory smelter ticks. */
+  canAlloyBronze(heat: number): boolean {
+    return heat > 1000;
+  }
+
+  /**
+   * Allocation-free process check for factory assemblers.
+   * Inputs are assumed present; this validates station, heat, and tools only.
+   */
+  canCompleteProcess(processId: string, heat: number, stationId: string, toolIds: readonly string[]): boolean {
+    const process = getProcess(processId);
+    if (!process) return false;
+    const station = getStation(stationId);
+    if (!station) return false;
+    if (process.stations.length > 0 && !process.stations.includes(station.id)) return false;
+    if (station.maxHeat < process.minHeat) return false;
+    if (heat < process.minHeat) return false;
+    if (heat > station.maxHeat) return false;
+
+    for (let r = 0; r < process.requiredTools.length; r++) {
+      const requirement = process.requiredTools[r];
+      let matched = false;
+      for (let t = 0; t < toolIds.length; t++) {
+        const tool = getTool(toolIds[t]);
+        if (!tool || tool.category !== requirement.category) continue;
+        if (tool.tier < requirement.minTier) continue;
+        if (tool.hardness < requirement.minHardness) continue;
+        const needed = requirement.capabilities;
+        if (needed) {
+          let hasAll = true;
+          for (let c = 0; c < needed.length; c++) {
+            if (!tool.capabilities.includes(needed[c])) {
+              hasAll = false;
+              break;
+            }
+          }
+          if (!hasAll) continue;
+        }
+        matched = true;
+        break;
+      }
+      if (!matched) return false;
+    }
+    return true;
+  }
+
   attempt(request: CraftRequest): CraftResult {
     const inputs = this.normalizeInputs(request.inputs);
     if (inputs.length === 0) {
