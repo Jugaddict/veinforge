@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Veinforge - Playable Prototype</title>
+<script src="https://cdn.jsdelivr.net/npm/phaser@3.80.1/dist/phaser.min.js"></script>
+<style>
+  body { margin: 0; background: #111; display: flex; justify-content: center; align-items: center; height: 100vh; color: #fff; font-family: sans-serif; }
+  #game { border: 2px solid #444; }
+</style>
+</head>
+<body>
+<div id="game"></div>
+<script>
+class MovementController {
+  constructor(scene, x, y) {
+    this.player = scene.physics.add.sprite(x, y, null);
+    this.player.setDisplaySize(24, 24);
+    this.player.setTint(0x66ccff);
+    this.player.setBounce(0.05);
+    this.player.setCollideWorldBounds(true);
+    this.player.setDragX(800);
+    this.cursors = scene.input.keyboard.createCursorKeys();
+    this.speed = 220;
+    this.jumpForce = 380;
+    this.coyoteTime = 100;
+    this.coyoteTimer = 0;
+    this.climbing = false;
+  }
+  update(delta) {
+    const onGround = this.player.body.touching.down;
+    if (onGround) this.coyoteTimer = this.coyoteTime;
+    else this.coyoteTimer -= delta;
+
+    if (this.cursors.left.isDown) this.player.setAccelerationX(-this.speed * 4);
+    else if (this.cursors.right.isDown) this.player.setAccelerationX(this.speed * 4);
+    else this.player.setAccelerationX(0);
+
+    if (this.cursors.up.isDown && (onGround || this.coyoteTimer > 0)) {
+      this.player.setVelocityY(-this.jumpForce);
+      this.coyoteTimer = 0;
+    }
+    if (this.climbing && this.cursors.up.isDown) this.player.setVelocityY(-120);
+  }
+}
+
+class CraftingEngine {
+  craft(inputs, heat) {
+    if (inputs.includes('copper') && inputs.includes('tin') && heat > 1000) {
+      return { success: true, message: 'Copper and tin alloyed into bronze under heat.', output: 'bronze' };
+    }
+    if (inputs.includes('copper') && inputs.includes('tin')) {
+      return { success: false, message: 'Copper and tin need heat to alloy. Place them in a furnace.' };
+    }
+    return { success: false, message: 'No valid process for these materials.' };
+  }
+}
+
+class WorldGenerator {
+  constructor(scene, seed = 42) { this.scene = scene; this.seed = seed; }
+  generate() {
+    const g = this.scene.add.graphics();
+    g.fillStyle(0x3a5f0b);
+    g.fillRect(0, 520, 800, 80);
+    for (let i = 0; i < 6; i++) {
+      const x = (this.seed * (i + 1) * 137) % 700 + 50;
+      const copper = this.scene.add.rectangle(x, 500, 18, 18, 0xb87333);
+      copper.setInteractive();
+      copper.on('pointerdown', () => copper.setAlpha(0.4));
+    }
+    for (let i = 0; i < 4; i++) {
+      const x = (this.seed * (i + 2) * 211) % 700 + 50;
+      const tin = this.scene.add.rectangle(x, 510, 14, 14, 0xcccccc);
+      tin.setInteractive();
+      tin.on('pointerdown', () => tin.setAlpha(0.4));
+    }
+    this.scene.add.text(10, 70, 'Click veins to mine (prototype). Copper=brown, Tin=gray', { fontSize: '12px', color: '#aaa' });
+  }
+}
+
+class GameScene extends Phaser.Scene {
+  constructor() { super('Game'); }
+  create() {
+    this.add.text(10, 10, 'Veinforge Prototype — Arrow keys to move/jump', { color: '#fff' });
+    new WorldGenerator(this).generate();
+    this.movement = new MovementController(this, 400, 400);
+    const crafting = new CraftingEngine();
+    const result = crafting.craft(['copper', 'tin'], 1100);
+    this.add.text(10, 40, 'Craft: ' + result.message, { color: result.success ? '#0f0' : '#f88', fontSize: '14px' });
+    this.physics.add.existing(this.movement.player);
+  }
+  update(time, delta) { this.movement.update(delta); }
+}
+
+const config = {
+  type: Phaser.AUTO,
+  width: 800,
+  height: 600,
+  parent: 'game',
+  physics: { default: 'arcade', arcade: { gravity: { y: 400 }, debug: false } },
+  scene: GameScene,
+  backgroundColor: '#1a1a2e'
+};
+new Phaser.Game(config);
+</script>
+</body>
+</html>
