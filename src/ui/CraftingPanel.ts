@@ -15,7 +15,7 @@ export class CraftingPanel {
     private crafting: CraftingHook
   ) {
     this.status = this.scene.add
-      .text(10, 40, 'Craft: waiting', { color: '#fff', wordWrap: { width: 400 } })
+      .text(10, 40, 'Craft: waiting', { color: '#fff', wordWrap: { width: 330 } })
       .setScrollFactor(0)
       .setDepth(20);
   }
