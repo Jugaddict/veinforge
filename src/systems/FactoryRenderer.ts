@@ -14,11 +14,11 @@ import {
   createFactoryProjection,
   tileScreenX,
   tileScreenY,
-  tileVisible,
   type FactoryProjection,
   type ProjectionMode,
 } from './FactoryProjection';
 import { AtlasFrame, ensureFactoryAtlas, FACTORY_ATLAS_KEY } from './FactoryAtlas';
+import { collectVisibleRenderIds, sortVisibleRenderIds } from './ecs/renderSyncSystem';
 
 export { findFactoryPad, placeSampleFactory, type SampleFactoryResult } from './FactoryLayout';
 export { createFactoryProjection, type FactoryProjection, type ProjectionMode } from './FactoryProjection';
@@ -71,7 +71,6 @@ export class FactoryRenderer {
   }
 
   sync() {
-    const state = this.factory.getRenderState();
     const cam = this.scene.cameras.main;
     const margin = this.tileSize * CULL_MARGIN_TILES;
     const left = cam.worldView.x - margin;
@@ -81,24 +80,21 @@ export class FactoryRenderer {
     const time = this.scene.time.now;
     const anim = Math.floor(time / 90) & 3;
 
+    this.factory.cullViewport(left, top, right, bottom, this.projection);
+    const culled = this.factory.getRenderState();
+
     this.releaseLive();
     this.machineUsed = 0;
     this.itemUsed = 0;
     this.armUsed = 0;
     this.effectUsed = 0;
 
-    let visible = 0;
-    this.ensureVisibleCapacity(state.count);
-    for (let id = 0; id < state.count; id++) {
-      if (!state.alive[id]) continue;
-      if (!tileVisible(this.projection, state.posX[id], state.posY[id], left, top, right, bottom)) continue;
-      this.visibleIds[visible++] = id;
-    }
-
-    this.sortVisible(state, visible);
+    this.ensureVisibleCapacity(culled.count);
+    const visible = collectVisibleRenderIds(culled, this.visibleIds);
+    sortVisibleRenderIds(culled, this.visibleIds, visible, this.projection);
 
     for (let i = 0; i < visible; i++) {
-      this.drawEntity(state, this.visibleIds[i], anim, time);
+      this.drawEntity(culled, this.visibleIds[i], anim, time);
     }
   }
 
@@ -351,21 +347,5 @@ export class FactoryRenderer {
     let cap = this.visibleIds.length;
     while (cap < count) cap *= 2;
     this.visibleIds = new Int32Array(cap);
-  }
-
-  private sortVisible(state: FactoryRenderState, count: number) {
-    for (let i = 1; i < count; i++) {
-      const id = this.visibleIds[i];
-      const depth = state.layer[id] * 1000 + this.projection.depth(state.posX[id], state.posY[id]);
-      let j = i - 1;
-      while (j >= 0) {
-        const other = this.visibleIds[j];
-        const otherDepth = state.layer[other] * 1000 + this.projection.depth(state.posX[other], state.posY[other]);
-        if (otherDepth < depth || (otherDepth === depth && state.posX[other] <= state.posX[id])) break;
-        this.visibleIds[j + 1] = other;
-        j--;
-      }
-      this.visibleIds[j + 1] = id;
-    }
   }
 }

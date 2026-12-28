@@ -12,6 +12,7 @@ import {
 import { FactorySimulator } from '../systems/Factory';
 import { FactoryRenderer } from '../systems/FactoryRenderer';
 import { placeSampleFactory } from '../systems/FactoryLayout';
+import { TILE_SIZE } from '../systems/worldData';
 import { CraftingPanel } from '../ui/CraftingPanel';
 import { useCrafting } from '../ui/useCrafting';
 import { BRONZE_PICKAXE_ID, STARTER_PICKAXE_ID } from '../data/veins';
@@ -210,6 +211,7 @@ export class GameScene extends Phaser.Scene {
     this.movement?.update(delta);
     this.world?.cullToCamera(this.cameras.main);
     this.factory.tick(delta);
+    this.cullFactoryViewport();
     this.factoryRenderer?.sync();
     this.refreshMovementHud();
     this.refreshFactoryHud();
@@ -457,9 +459,20 @@ export class GameScene extends Phaser.Scene {
       smelterText = `  smelter ${smelter.heat.toFixed(0)} in ${input} fuel ${fuel} out ${output}`;
     }
     this.hudFactory.setText(
-      `Factory  entities ${stats.entityCount}  awake belts ${stats.awakeBelts}  ` +
+      `Factory  entities ${stats.entityCount}  visible ${stats.visibleCount}  awake belts ${stats.awakeBelts}  ` +
         `smelters ${stats.awakeSmelters}  assemblers ${stats.awakeAssemblers}  tick ${stats.simMs.toFixed(2)}ms` +
         smelterText
+    );
+  }
+
+  private cullFactoryViewport() {
+    const cam = this.cameras.main;
+    const margin = TILE_SIZE * 2;
+    this.factory.cullViewport(
+      cam.worldView.x - margin,
+      cam.worldView.y - margin,
+      cam.worldView.x + cam.worldView.width + margin,
+      cam.worldView.y + cam.worldView.height + margin,
     );
   }
 
