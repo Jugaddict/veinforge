@@ -1,118 +1,73 @@
 /**
- * Pure, Phaser-free movement simulation for Veinforge.
- * Arcade Physics owns collision; this module owns velocity, timers, and state.
+ * Pure, Phaser-free free-roam movement simulation for Veinforge.
+ * Arcade Physics may own the body; this module owns X/Y velocity, facing, and drag.
  *
- * DESIGN.md: grounded with momentum, climbing, responsive physics.
- * Fall damage is deferred — landings are reported through hooks only.
+ * PERSPECTIVE.md: free-roam X/Y plane, no platformer gravity.
+ * DESIGN.md: Rust-like momentum, acceleration, and responsive controls.
  */
 
-export type MoveMode = 'ground' | 'air' | 'climb' | 'ledge';
+export type MoveMode = 'idle' | 'walk' | 'sprint' | 'crouch' | 'wade';
+export type Facing = 'n' | 's' | 'e' | 'w';
+
+export const WATER_TILE_ID = 4;
+export const SAND_TILE_ID = 3;
+export const CLAY_TILE_ID = 7;
+export const CAVE_TILE_ID = 12;
 
 export interface MovementConfig {
   walkSpeed: number;
   sprintSpeed: number;
   crouchSpeed: number;
-  groundAccel: number;
-  groundFriction: number;
+  wadeSpeed: number;
+  roughSpeed: number;
+  accel: number;
+  friction: number;
   turnAccel: number;
-  airAccel: number;
-  airFriction: number;
-  airSpeed: number;
-  gravity: number;
-  maxFallSpeed: number;
-  jumpVelocity: number;
-  jumpCutMultiplier: number;
-  coyoteMs: number;
-  jumpBufferMs: number;
-  climbSpeed: number;
-  climbStrafeSpeed: number;
-  wallSlideSpeed: number;
-  ledgeDurationMs: number;
-  ledgeUpSpeed: number;
-  ledgeForwardSpeed: number;
-  hardLandDistance: number;
-  hardLandDamp: number;
-  standHeight: number;
-  crouchHeight: number;
+  waterDrag: number;
+  roughDrag: number;
+  radius: number;
 }
 
 export const DEFAULT_MOVEMENT_CONFIG: MovementConfig = {
   walkSpeed: 168,
   sprintSpeed: 268,
   crouchSpeed: 78,
-  groundAccel: 720,
-  groundFriction: 980,
+  wadeSpeed: 96,
+  roughSpeed: 124,
+  accel: 780,
+  friction: 980,
   turnAccel: 1680,
-  airAccel: 620,
-  airFriction: 70,
-  airSpeed: 168,
-  gravity: 980,
-  maxFallSpeed: 720,
-  jumpVelocity: -392,
-  jumpCutMultiplier: 0.42,
-  coyoteMs: 110,
-  jumpBufferMs: 130,
-  climbSpeed: 132,
-  climbStrafeSpeed: 70,
-  wallSlideSpeed: 92,
-  ledgeDurationMs: 140,
-  ledgeUpSpeed: -210,
-  ledgeForwardSpeed: 150,
-  hardLandDistance: 220,
-  hardLandDamp: 0.55,
-  standHeight: 36,
-  crouchHeight: 22,
+  waterDrag: 420,
+  roughDrag: 240,
+  radius: 9,
 };
 
 export interface MovementInput {
-  moveX: -1 | 0 | 1;
-  up: boolean;
-  down: boolean;
-  jump: boolean;
-  jumpPressed: boolean;
-  jumpReleased: boolean;
+  moveX: number;
+  moveY: number;
   sprint: boolean;
   crouch: boolean;
 }
 
 export interface MovementContacts {
-  grounded: boolean;
-  ceiling: boolean;
-  wallLeft: boolean;
-  wallRight: boolean;
-  onLadder: boolean;
-  ledgeLeft: boolean;
-  ledgeRight: boolean;
-  dismountUp: boolean;
+  blockedLeft: boolean;
+  blockedRight: boolean;
+  blockedUp: boolean;
+  blockedDown: boolean;
+  inWater: boolean;
+  roughTerrain: boolean;
+  x: number;
   y: number;
-}
-
-export interface LandingInfo {
-  fallDistance: number;
-  impactSpeed: number;
-  hardLanding: boolean;
-  /** Always 0 while DESIGN.md defers fall damage. Consumers may replace this later. */
-  suggestedDamage: number;
 }
 
 export interface MovementState {
   vx: number;
   vy: number;
   mode: MoveMode;
-  facing: 1 | -1;
-  coyoteMs: number;
-  jumpBufferMs: number;
-  jumping: boolean;
+  facing: Facing;
   crouching: boolean;
   sprinting: boolean;
-  wasGrounded: boolean;
-  fallStartY: number | null;
-  fallDistance: number;
-  peakFallSpeed: number;
-  lastLanding: LandingInfo | null;
-  ledgeMs: number;
-  ledgeDir: 1 | -1;
-  climbDetachMs: number;
+  inWater: boolean;
 }
 
 export interface MovementStepResult {
@@ -120,28 +75,17 @@ export interface MovementStepResult {
   vx: number;
   vy: number;
   crouching: boolean;
-  landed: LandingInfo | null;
 }
 
 export function createMovementState(): MovementState {
   return {
     vx: 0,
     vy: 0,
-    mode: 'air',
-    facing: 1,
-    coyoteMs: 0,
-    jumpBufferMs: 0,
-    jumping: false,
+    mode: 'idle',
+    facing: 's',
     crouching: false,
     sprinting: false,
-    wasGrounded: false,
-    fallStartY: null,
-    fallDistance: 0,
-    peakFallSpeed: 0,
-    lastLanding: null,
-    ledgeMs: 0,
-    ledgeDir: 1,
-    climbDetachMs: 0,
+    inWater: false,
   };
 }
 
@@ -155,81 +99,50 @@ export function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
-function targetGroundSpeed(input: MovementInput, crouching: boolean, config: MovementConfig): number {
+export function normalizeMove(moveX: number, moveY: number): { x: number; y: number } {
+  const length = Math.hypot(moveX, moveY);
+  if (length <= 1e-6) return { x: 0, y: 0 };
+  if (length <= 1) return { x: moveX, y: moveY };
+  return { x: moveX / length, y: moveY / length };
+}
+
+export function isWaterTile(tile: number): boolean {
+  return tile === WATER_TILE_ID;
+}
+
+export function isRoughTile(tile: number): boolean {
+  return tile === SAND_TILE_ID || tile === CLAY_TILE_ID || tile === CAVE_TILE_ID;
+}
+
+export function facingFromVector(x: number, y: number, fallback: Facing = 's'): Facing {
+  if (Math.abs(x) < 1e-4 && Math.abs(y) < 1e-4) return fallback;
+  if (Math.abs(x) > Math.abs(y)) return x < 0 ? 'w' : 'e';
+  return y < 0 ? 'n' : 's';
+}
+
+function targetSpeed(input: MovementInput, crouching: boolean, contacts: MovementContacts, config: MovementConfig): number {
   if (crouching) return config.crouchSpeed;
+  if (contacts.inWater) return config.wadeSpeed;
+  if (contacts.roughTerrain) return input.sprint ? config.roughSpeed * 1.15 : config.roughSpeed;
   if (input.sprint) return config.sprintSpeed;
   return config.walkSpeed;
 }
 
-function applyHorizontal(
-  vx: number,
-  input: MovementInput,
-  grounded: boolean,
-  crouching: boolean,
+function applyAxis(
+  velocity: number,
+  wish: number,
+  target: number,
+  reversing: boolean,
+  dragging: boolean,
   dt: number,
   config: MovementConfig,
+  drag: number,
 ): number {
-  if (grounded) {
-    if (input.moveX !== 0) {
-      const target = input.moveX * targetGroundSpeed(input, crouching, config);
-      const reversing = vx !== 0 && Math.sign(vx) !== input.moveX;
-      const accel = reversing ? config.turnAccel : config.groundAccel;
-      return approach(vx, target, accel * dt);
-    }
-    return approach(vx, 0, config.groundFriction * dt);
+  if (wish !== 0) {
+    const accel = reversing ? config.turnAccel : config.accel;
+    return approach(velocity, wish * target, accel * dt);
   }
-
-  if (input.moveX !== 0) {
-    const next = vx + input.moveX * config.airAccel * dt;
-    const cap = Math.max(config.airSpeed, Math.abs(vx));
-    return clamp(next, -cap, cap);
-  }
-  return approach(vx, 0, config.airFriction * dt);
-}
-
-function wantsClimb(input: MovementInput, contacts: MovementContacts, state: MovementState): boolean {
-  if (state.climbDetachMs > 0) return false;
-  if (contacts.grounded && contacts.onLadder && !input.up && !input.down && input.moveX === 0) {
-    return false;
-  }
-  if (contacts.onLadder && (input.up || input.down || input.moveX !== 0 || state.mode === 'climb')) {
-    return true;
-  }
-  const pressingIntoWall =
-    (contacts.wallLeft && input.moveX < 0) || (contacts.wallRight && input.moveX > 0);
-  if (pressingIntoWall && (input.up || input.jump)) {
-    return true;
-  }
-  if (state.mode === 'climb' && (contacts.onLadder || contacts.wallLeft || contacts.wallRight)) {
-    if (contacts.grounded && !input.up && !input.down && input.moveX === 0) return false;
-    return input.up || input.down || input.moveX !== 0 || contacts.onLadder;
-  }
-  return false;
-}
-
-function beginFall(state: MovementState, y: number): void {
-  if (state.fallStartY === null) {
-    state.fallStartY = y;
-    state.fallDistance = 0;
-    state.peakFallSpeed = 0;
-  }
-}
-
-function trackFall(state: MovementState, y: number, vy: number): void {
-  if (state.fallStartY === null) return;
-  state.fallDistance = Math.max(state.fallDistance, y - state.fallStartY);
-  if (vy > 0) state.peakFallSpeed = Math.max(state.peakFallSpeed, vy);
-}
-
-function makeLanding(state: MovementState, config: MovementConfig): LandingInfo {
-  const fallDistance = state.fallDistance;
-  const impactSpeed = state.peakFallSpeed;
-  return {
-    fallDistance,
-    impactSpeed,
-    hardLanding: fallDistance >= config.hardLandDistance || impactSpeed >= config.maxFallSpeed * 0.85,
-    suggestedDamage: 0,
-  };
+  return approach(velocity, 0, (dragging ? drag : config.friction) * dt);
 }
 
 export function stepMovement(
@@ -240,155 +153,40 @@ export function stepMovement(
   config: MovementConfig = DEFAULT_MOVEMENT_CONFIG,
 ): MovementStepResult {
   const dt = Math.max(0, dtMs) / 1000;
-  const state: MovementState = { ...prev, lastLanding: prev.lastLanding };
-  let vx = prev.vx;
-  let vy = prev.vy;
-  let landed: LandingInfo | null = null;
+  const state: MovementState = { ...prev };
+  const wish = normalizeMove(input.moveX, input.moveY);
 
-  if (input.moveX !== 0) state.facing = input.moveX;
+  state.crouching = Boolean(input.crouch);
+  state.inWater = contacts.inWater;
+  state.sprinting = Boolean(input.sprint && !state.crouching && !contacts.inWater && (wish.x !== 0 || wish.y !== 0));
 
-  if (input.jumpPressed) state.jumpBufferMs = config.jumpBufferMs;
-  else state.jumpBufferMs = Math.max(0, state.jumpBufferMs - dtMs);
+  const speed = targetSpeed(input, state.crouching, contacts, config);
+  const drag = contacts.inWater ? config.waterDrag : contacts.roughTerrain ? config.roughDrag : config.friction;
+  const reverseX = state.vx !== 0 && wish.x !== 0 && Math.sign(state.vx) !== Math.sign(wish.x);
+  const reverseY = state.vy !== 0 && wish.y !== 0 && Math.sign(state.vy) !== Math.sign(wish.y);
 
-  const grounded = contacts.grounded && vy >= -20;
-  if (grounded) state.coyoteMs = config.coyoteMs;
-  else state.coyoteMs = Math.max(0, state.coyoteMs - dtMs);
+  let vx = applyAxis(prev.vx, wish.x, speed, reverseX, contacts.inWater || contacts.roughTerrain, dt, config, drag);
+  let vy = applyAxis(prev.vy, wish.y, speed, reverseY, contacts.inWater || contacts.roughTerrain, dt, config, drag);
 
-  state.climbDetachMs = Math.max(0, state.climbDetachMs - dtMs);
-  state.ledgeMs = Math.max(0, state.ledgeMs - dtMs);
+  if (contacts.blockedLeft && vx < 0) vx = 0;
+  if (contacts.blockedRight && vx > 0) vx = 0;
+  if (contacts.blockedUp && vy < 0) vy = 0;
+  if (contacts.blockedDown && vy > 0) vy = 0;
 
-  const canStand = !contacts.ceiling;
-  if (input.crouch) state.crouching = true;
-  else if (canStand) state.crouching = false;
-
-  state.sprinting = Boolean(input.sprint && !state.crouching && grounded && input.moveX !== 0);
-
-  if (state.mode === 'ledge' && state.ledgeMs > 0 && !grounded) {
-    vx = state.ledgeDir * config.ledgeForwardSpeed;
-    vy = config.ledgeUpSpeed;
-    state.vx = vx;
-    state.vy = vy;
-    state.wasGrounded = false;
-    beginFall(state, contacts.y);
-    trackFall(state, contacts.y, vy);
-    return { state, vx, vy, crouching: state.crouching, landed: null };
-  }
-  if (state.mode === 'ledge' && (grounded || state.ledgeMs <= 0)) {
-    state.mode = grounded ? 'ground' : 'air';
+  if (wish.x !== 0 || wish.y !== 0) {
+    state.facing = facingFromVector(wish.x, wish.y, state.facing);
+  } else if (Math.hypot(vx, vy) > 12) {
+    state.facing = facingFromVector(vx, vy, state.facing);
   }
 
-  const ledgeAvailable = contacts.ledgeLeft || contacts.ledgeRight;
-  if (
-    ledgeAvailable &&
-    !grounded &&
-    (input.up || input.jumpPressed || state.mode === 'climb') &&
-    (contacts.wallLeft || contacts.wallRight || state.mode === 'climb')
-  ) {
-    state.mode = 'ledge';
-    state.ledgeDir = contacts.ledgeRight || contacts.wallRight ? 1 : -1;
-    if (contacts.ledgeLeft && !contacts.ledgeRight) state.ledgeDir = -1;
-    state.ledgeMs = config.ledgeDurationMs;
-    state.jumping = false;
-    vx = state.ledgeDir * config.ledgeForwardSpeed;
-    vy = config.ledgeUpSpeed;
-    state.vx = vx;
-    state.vy = vy;
-    return { state, vx, vy, crouching: state.crouching, landed: null };
-  }
-
-  if (contacts.dismountUp && !contacts.grounded) {
-    state.mode = 'air';
-    state.jumping = false;
-    vx = input.moveX * config.climbStrafeSpeed;
-    vy = -Math.max(80, config.climbSpeed * 0.7);
-    state.vx = vx;
-    state.vy = vy;
-    return { state, vx, vy, crouching: state.crouching, landed: null };
-  }
-
-  const climbing = wantsClimb(input, contacts, state);
-  if (climbing) {
-    state.mode = 'climb';
-    state.jumping = false;
-    const climbX = contacts.onLadder ? input.moveX * config.climbStrafeSpeed : input.moveX * 24;
-    vx = climbX;
-    if (input.up) vy = -config.climbSpeed;
-    else if (input.down) vy = config.climbSpeed;
-    else vy = 0;
-
-    if (input.jumpPressed) {
-      state.mode = 'air';
-      state.climbDetachMs = 160;
-      state.jumpBufferMs = 0;
-      const away = contacts.wallLeft ? 1 : contacts.wallRight ? -1 : state.facing;
-      vx = away * config.walkSpeed * 0.85;
-      vy = config.jumpVelocity * 0.82;
-      state.jumping = true;
-    }
-
-    state.vx = vx;
-    state.vy = vy;
-    state.wasGrounded = grounded;
-    if (!grounded) {
-      beginFall(state, contacts.y);
-      trackFall(state, contacts.y, vy);
-    }
-    return { state, vx, vy, crouching: state.crouching, landed: null };
-  }
-
-  if (state.mode === 'climb') state.mode = grounded ? 'ground' : 'air';
-
-  const canCoyoteJump = grounded || state.coyoteMs > 0;
-  if (state.jumpBufferMs > 0 && canCoyoteJump && !contacts.ceiling) {
-    vy = config.jumpVelocity;
-    state.jumping = true;
-    state.coyoteMs = 0;
-    state.jumpBufferMs = 0;
-    state.mode = 'air';
-    vx = applyHorizontal(vx, input, false, state.crouching, dt, config);
-    state.vx = vx;
-    state.vy = vy;
-    state.wasGrounded = false;
-    beginFall(state, contacts.y);
-    return { state, vx, vy, crouching: state.crouching, landed: null };
-  }
-
-  if (state.jumping && input.jumpReleased && vy < 0) {
-    vy *= config.jumpCutMultiplier;
-    state.jumping = false;
-  }
-  if (vy >= 0) state.jumping = false;
-
-  vx = applyHorizontal(vx, input, grounded, state.crouching, dt, config);
-
-  if (grounded) {
-    if (!state.wasGrounded && (state.fallDistance > 8 || state.peakFallSpeed > 80)) {
-      landed = makeLanding(state, config);
-      state.lastLanding = landed;
-      if (landed.hardLanding) vx *= config.hardLandDamp;
-    }
-    state.fallStartY = null;
-    state.fallDistance = 0;
-    state.peakFallSpeed = 0;
-    if (vy > 0) vy = 0;
-    state.mode = 'ground';
-  } else {
-    state.mode = 'air';
-    beginFall(state, contacts.y);
-    vy += config.gravity * dt;
-    if (vy > config.maxFallSpeed) vy = config.maxFallSpeed;
-    if (contacts.ceiling && vy < 0) {
-      vy = 0;
-      state.jumping = false;
-    }
-    const sliding =
-      ((contacts.wallLeft && input.moveX < 0) || (contacts.wallRight && input.moveX > 0)) && vy > 0;
-    if (sliding) vy = Math.min(vy, config.wallSlideSpeed);
-    trackFall(state, contacts.y, vy);
-  }
+  const moving = Math.hypot(vx, vy) > 8 || wish.x !== 0 || wish.y !== 0;
+  if (state.crouching) state.mode = 'crouch';
+  else if (contacts.inWater && moving) state.mode = 'wade';
+  else if (state.sprinting) state.mode = 'sprint';
+  else if (moving) state.mode = 'walk';
+  else state.mode = 'idle';
 
   state.vx = vx;
   state.vy = vy;
-  state.wasGrounded = grounded;
-  return { state, vx, vy, crouching: state.crouching, landed };
+  return { state, vx, vy, crouching: state.crouching };
 }

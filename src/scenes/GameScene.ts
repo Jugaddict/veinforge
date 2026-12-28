@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import { MovementController, type LandingInfo } from '../systems/Movement';
+import { MovementController } from '../systems/Movement';
 import { CraftingEngine } from '../systems/Crafting';
 import {
   WorldGenerator,
@@ -30,7 +30,6 @@ export class GameScene extends Phaser.Scene {
   private hudPrompt?: Phaser.GameObjects.Text;
   private hudStatus?: Phaser.GameObjects.Text;
   private movementHud?: Phaser.GameObjects.Text;
-  private lastLandingText = 'none';
   private interactKey?: Phaser.Input.Keyboard.Key;
   private regenKey?: Phaser.Input.Keyboard.Key;
   private seedPromptKey?: Phaser.Input.Keyboard.Key;
@@ -42,7 +41,6 @@ export class GameScene extends Phaser.Scene {
     this.events.off('world-salvage');
     this.factory = new FactorySimulator();
     this.inventory = { copper: 0, tin: 0, wood: 0 };
-    this.lastLandingText = 'none';
 
     const seed = data.seed ?? resolveSeedFromUrl(42);
     writeSeedToUrl(seed);
@@ -53,14 +51,16 @@ export class GameScene extends Phaser.Scene {
     const size = this.world.getWorldSize();
 
     this.physics.world.setBounds(0, 0, size.width, size.height);
+    this.physics.world.gravity.y = 0;
     this.cameras.main.setBounds(0, 0, size.width, size.height);
-    this.cameras.main.setBackgroundColor(0x87b7d9);
+    this.cameras.main.setBackgroundColor(0x6f8f78);
 
     this.add.rectangle(175, 112, 350, 224, 0x101418, 0.55).setScrollFactor(0).setDepth(19);
     this.add.rectangle(610, 70, 370, 124, 0x101418, 0.55).setScrollFactor(0).setDepth(19);
-    this.add.text(10, 10, 'WASD/Arrows move · Space jump · Shift sprint · Ctrl/C crouch', {
-      color: '#fff',
+    this.add.text(10, 10, 'WASD/Arrows free-roam · Shift sprint · Ctrl/C sneak', {
+      color: '#d7c4a3',
       fontSize: '12px',
+      fontFamily: 'monospace',
       wordWrap: { width: 330 }
     }).setScrollFactor(0).setDepth(20);
 
@@ -133,17 +133,25 @@ export class GameScene extends Phaser.Scene {
       fontSize: '12px',
       wordWrap: { width: 350 }
     }).setScrollFactor(0).setDepth(20);
-    this.movementHud = this.add.text(10, 576, '', { color: '#efe6c9', fontSize: '12px' })
+    this.add.rectangle(400, 584, 784, 28, 0x1a1712, 0.82)
+      .setStrokeStyle(1, 0x8a5a2b, 0.9)
+      .setScrollFactor(0)
+      .setDepth(19);
+    this.movementHud = this.add.text(12, 576, '', {
+      color: '#d2c2a4',
+      fontSize: '12px',
+      fontFamily: 'monospace'
+    })
       .setScrollFactor(0)
       .setDepth(20);
 
     this.movement = new MovementController(this, spawn.x, spawn.y);
-    const ground = this.world.getGroundColliders();
-    this.movement.bindWorld({ solids: ground });
-    this.movement.setLandHandler((info) => this.onPlayerLand(info));
+    this.bindMovementToWorld();
     const player = this.movement.getPlayer();
-    if (ground) this.physics.add.collider(player, ground);
-    this.cameras.main.startFollow(player, true, 0.12, 0.12);
+    this.cameras.main.startFollow(player, true, 0.14, 0.14);
+    this.cameras.main.setFollowOffset(0, 0);
+
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.teardownWorld());
 
     this.events.on('world-harvest', (harvest: HarvestResult) => this.applyHarvest(harvest));
     this.events.on('world-salvage', (salvage: SalvageResult) => this.applySalvage(salvage));
@@ -160,6 +168,7 @@ export class GameScene extends Phaser.Scene {
     this.movement?.update(delta);
     this.factory.tick(delta);
     this.refreshMovementHud();
+    this.updateCameraLookAhead();
 
     const player = this.movement?.getPlayer();
     if (player && this.world) {
@@ -174,14 +183,13 @@ export class GameScene extends Phaser.Scene {
     }
 
     if (this.regenKey && Phaser.Input.Keyboard.JustDown(this.regenKey)) {
-      const nextSeed = `${Date.now()}`;
-      this.scene.restart({ seed: nextSeed });
+      this.regenerateWorld(`${Date.now()}`);
     }
 
     if (this.seedPromptKey && Phaser.Input.Keyboard.JustDown(this.seedPromptKey)) {
       const entered = window.prompt('World seed', this.world?.getSeedLabel() ?? '42');
       if (entered !== null && entered.trim() !== '') {
-        this.scene.restart({ seed: entered.trim() });
+        this.regenerateWorld(entered.trim());
       }
     }
   }
@@ -191,9 +199,46 @@ export class GameScene extends Phaser.Scene {
   getFactory() { return this.factory; }
   getCraftingPanel() { return this.craftingPanel; }
 
-  private onPlayerLand(info: LandingInfo) {
-    const kind = info.hardLanding ? 'hard landing' : 'landed';
-    this.lastLandingText = `${kind}  fall ${info.fallDistance.toFixed(0)}px  impact ${info.impactSpeed.toFixed(0)}`;
+  private bindMovementToWorld() {
+    if (!this.movement || !this.world) return;
+    this.movement.bindWorld({ terrain: this.world });
+  }
+
+  private updateCameraLookAhead() {
+    if (!this.movement) return;
+    const state = this.movement.getState();
+    const lookX = Phaser.Math.Clamp(state.vx * 0.16, -56, 56);
+    const lookY = Phaser.Math.Clamp(state.vy * 0.16, -40, 40);
+    this.cameras.main.setFollowOffset(-lookX, -lookY);
+  }
+
+  private regenerateWorld(seed: SeedInput) {
+    if (!this.world || !this.movement) return;
+    this.movement.unbindWorld();
+    const worldData = this.world.regenerate(seed);
+    writeSeedToUrl(seed);
+
+    const size = this.world.getWorldSize();
+    this.physics.world.setBounds(0, 0, size.width, size.height);
+    this.physics.world.gravity.y = 0;
+    this.cameras.main.setBounds(0, 0, size.width, size.height);
+
+    const spawn = this.world.getSpawnPoint();
+    this.movement.respawn(spawn.x, spawn.y);
+    this.bindMovementToWorld();
+    this.cameras.main.startFollow(this.movement.getPlayer(), true, 0.14, 0.14);
+    this.cameras.main.setFollowOffset(0, 0);
+
+    this.inventory = { copper: 0, tin: 0, wood: 0 };
+    this.hudStatus?.setText('E mine/salvage · N new seed · P enter seed');
+    this.refreshWorldHud(worldData.seedLabel);
+  }
+
+  private teardownWorld() {
+    this.movement?.destroy();
+    this.movement = undefined;
+    this.world?.destroy();
+    this.world = undefined;
   }
 
   private applyHarvest(result: HarvestResult) {
@@ -231,9 +276,10 @@ export class GameScene extends Phaser.Scene {
     const contacts = this.movement.getContacts();
     const speed = Math.hypot(state.vx, state.vy);
     this.movementHud.setText(
-      `mode ${state.mode}  spd ${speed.toFixed(0)}  vx ${state.vx.toFixed(0)}  ` +
-        `ground ${contacts.grounded ? 'y' : 'n'}  climb ${this.movement.isClimbing() ? 'y' : 'n'}  ` +
-        `fall ${state.fallDistance.toFixed(0)}  last ${this.lastLandingText}`
+      `RIG ${state.mode.toUpperCase()}  FACE ${state.facing.toUpperCase()}  ` +
+        `SPD ${speed.toFixed(0)}  VX ${state.vx.toFixed(0)}  VY ${state.vy.toFixed(0)}  ` +
+        `H2O ${contacts.inWater ? 'Y' : 'N'}  RG ${contacts.roughTerrain ? 'Y' : 'N'}  ` +
+        `CRH ${state.crouching ? 'Y' : 'N'}`
     );
   }
 }
