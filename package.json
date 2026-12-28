@@ -6,7 +6,8 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:worldgen": "node --experimental-strip-types scripts/test-worldgen.ts"
   },
   "dependencies": {
     "phaser": "^4.3.0"

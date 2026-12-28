@@ -1,10 +1,21 @@
 import Phaser from 'phaser';
 import { MovementController, type LandingInfo } from '../systems/Movement';
 import { CraftingEngine } from '../systems/Crafting';
-import { WorldGenerator } from '../systems/WorldGen';
+import {
+  WorldGenerator,
+  resolveSeedFromUrl,
+  writeSeedToUrl,
+  type HarvestResult,
+  type SalvageResult,
+  type SeedInput
+} from '../systems/WorldGen';
 import { FactorySimulator } from '../systems/Factory';
 import { CraftingPanel } from '../ui/CraftingPanel';
 import { useCrafting } from '../ui/useCrafting';
+
+interface GameSceneData {
+  seed?: SeedInput;
+}
 
 export class GameScene extends Phaser.Scene {
   private movement?: MovementController;
@@ -13,24 +24,45 @@ export class GameScene extends Phaser.Scene {
   private craftingPanel?: CraftingPanel;
   private world?: WorldGenerator;
   private factory = new FactorySimulator();
-  private solids?: Phaser.Physics.Arcade.StaticGroup;
-  private ladders?: Phaser.Physics.Arcade.StaticGroup;
-  private hud?: Phaser.GameObjects.Text;
+  private inventory: Record<string, number> = { copper: 0, tin: 0, wood: 0 };
+  private hudSeed?: Phaser.GameObjects.Text;
+  private hudInventory?: Phaser.GameObjects.Text;
+  private hudPrompt?: Phaser.GameObjects.Text;
+  private hudStatus?: Phaser.GameObjects.Text;
+  private movementHud?: Phaser.GameObjects.Text;
   private lastLandingText = 'none';
+  private interactKey?: Phaser.Input.Keyboard.Key;
+  private regenKey?: Phaser.Input.Keyboard.Key;
+  private seedPromptKey?: Phaser.Input.Keyboard.Key;
 
   constructor() { super('GameScene'); }
 
-  create() {
-    this.add.text(10, 10, 'Veinforge v0.1 — WASD/Arrows move, Space jump, Shift sprint, Ctrl/C crouch', { color: '#fff' });
-    this.world = new WorldGenerator(this);
-    this.world.generate();
+  create(data: GameSceneData = {}) {
+    this.events.off('world-harvest');
+    this.events.off('world-salvage');
+    this.factory = new FactorySimulator();
+    this.inventory = { copper: 0, tin: 0, wood: 0 };
+    this.lastLandingText = 'none';
 
-    this.buildMovementWorld();
+    const seed = data.seed ?? resolveSeedFromUrl(42);
+    writeSeedToUrl(seed);
 
-    this.movement = new MovementController(this, 400, 430);
-    this.movement.bindWorld({ solids: this.solids, ladders: this.ladders });
-    this.movement.setLandHandler((info) => this.onPlayerLand(info));
-    this.physics.add.collider(this.movement.getPlayer(), this.solids!);
+    this.world = new WorldGenerator(this, seed);
+    const worldData = this.world.generate();
+    const spawn = this.world.getSpawnPoint();
+    const size = this.world.getWorldSize();
+
+    this.physics.world.setBounds(0, 0, size.width, size.height);
+    this.cameras.main.setBounds(0, 0, size.width, size.height);
+    this.cameras.main.setBackgroundColor(0x87b7d9);
+
+    this.add.rectangle(175, 112, 350, 224, 0x101418, 0.55).setScrollFactor(0).setDepth(19);
+    this.add.rectangle(610, 70, 370, 124, 0x101418, 0.55).setScrollFactor(0).setDepth(19);
+    this.add.text(10, 10, 'WASD/Arrows move · Space jump · Shift sprint · Ctrl/C crouch', {
+      color: '#fff',
+      fontSize: '12px',
+      wordWrap: { width: 330 }
+    }).setScrollFactor(0).setDepth(20);
 
     this.craftingPanel = new CraftingPanel(this, this.craftingHook);
     this.craftingPanel.attempt({
@@ -86,68 +118,122 @@ export class GameScene extends Phaser.Scene {
           processId: 'mine_iron_ore'
         }
       }
-    ]);
-    this.add.text(10, 228, this.factory.addMachine('smelter'), { color: '#aaf' });
-    this.add.text(10, 248, 'Ladder (left)  Wall + ledge (right)  Ceiling block (center)', { color: '#9ad' });
+    ], 118);
+    this.add.text(10, 210, this.factory.addMachine('smelter'), { color: '#cfe0ff' }).setScrollFactor(0).setDepth(20);
 
-    this.hud = this.add.text(10, 560, '', { color: '#efe6c9', fontSize: '12px' }).setDepth(20);
+    this.hudSeed = this.add.text(430, 16, '', {
+      color: '#f4f0e6',
+      fontSize: '12px',
+      wordWrap: { width: 350 }
+    }).setScrollFactor(0).setDepth(20);
+    this.hudInventory = this.add.text(430, 48, '', { color: '#f4f0e6', fontSize: '12px' }).setScrollFactor(0).setDepth(20);
+    this.hudPrompt = this.add.text(430, 68, '', { color: '#ffe08a', fontSize: '12px' }).setScrollFactor(0).setDepth(20);
+    this.hudStatus = this.add.text(430, 88, 'E mine/salvage · N new seed · P enter seed', {
+      color: '#f4f0e6',
+      fontSize: '12px',
+      wordWrap: { width: 350 }
+    }).setScrollFactor(0).setDepth(20);
+    this.movementHud = this.add.text(10, 576, '', { color: '#efe6c9', fontSize: '12px' })
+      .setScrollFactor(0)
+      .setDepth(20);
+
+    this.movement = new MovementController(this, spawn.x, spawn.y);
+    const ground = this.world.getGroundColliders();
+    this.movement.bindWorld({ solids: ground });
+    this.movement.setLandHandler((info) => this.onPlayerLand(info));
+    const player = this.movement.getPlayer();
+    if (ground) this.physics.add.collider(player, ground);
+    this.cameras.main.startFollow(player, true, 0.12, 0.12);
+
+    this.events.on('world-harvest', (harvest: HarvestResult) => this.applyHarvest(harvest));
+    this.events.on('world-salvage', (salvage: SalvageResult) => this.applySalvage(salvage));
+
+    this.interactKey = this.input.keyboard?.addKey(Phaser.Input.Keyboard.KeyCodes.E);
+    this.regenKey = this.input.keyboard?.addKey(Phaser.Input.Keyboard.KeyCodes.N);
+    this.seedPromptKey = this.input.keyboard?.addKey(Phaser.Input.Keyboard.KeyCodes.P);
+
+    this.refreshWorldHud(worldData.seedLabel);
+    this.refreshMovementHud();
   }
 
   update(_time: number, delta: number) {
     this.movement?.update(delta);
     this.factory.tick(delta);
-    this.refreshHud();
-  }
+    this.refreshMovementHud();
 
-  /**
-   * WorldGen currently draws terrain only. These static bodies give the
-   * movement controller a ground plane, climbable wall, ladder, ledge, and ceiling.
-   */
-  private buildMovementWorld() {
-    this.solids = this.physics.add.staticGroup();
-    this.ladders = this.physics.add.staticGroup();
-
-    this.addSolid(400, 550, 800, 100, 0x2c4a08, 0.15);
-    this.addSolid(700, 400, 24, 200, 0x6b5344, 0.95);
-    this.addSolid(690, 292, 180, 16, 0x7a6248, 0.95, true);
-    this.addSolid(430, 430, 90, 14, 0x7a6248, 0.95, true);
-    this.addSolid(400, 300, 110, 14, 0x555555, 0.9);
-    this.addSolid(150, 292, 120, 16, 0x7a6248, 0.95, true);
-
-    const ladder = this.add.rectangle(120, 388, 18, 224, 0xc4a35a, 0.9);
-    this.physics.add.existing(ladder, true);
-    this.ladders.add(ladder);
-    this.add.text(96, 268, 'Ladder', { color: '#e6d3a3', fontSize: '12px' });
-    this.add.text(668, 268, 'Climb', { color: '#e6d3a3', fontSize: '12px' });
-  }
-
-  private addSolid(x: number, y: number, w: number, h: number, color: number, alpha: number, oneWay = false) {
-    const rect = this.add.rectangle(x, y, w, h, color, alpha);
-    this.physics.add.existing(rect, true);
-    if (oneWay) {
-      const body = rect.body as Phaser.Physics.Arcade.StaticBody;
-      body.checkCollision.down = false;
-      body.checkCollision.left = false;
-      body.checkCollision.right = false;
+    const player = this.movement?.getPlayer();
+    if (player && this.world) {
+      const nearby = this.world.getNearbyInteractable(player.x, player.y);
+      this.hudPrompt?.setText(nearby ? `E: ${nearby.label}` : '');
     }
-    this.solids!.add(rect);
-    return rect;
+
+    if (this.interactKey && Phaser.Input.Keyboard.JustDown(this.interactKey) && player && this.world) {
+      const outcome = this.world.interactNearest(player.x, player.y);
+      if (outcome && 'nodeId' in outcome) this.applyHarvest(outcome);
+      else if (outcome) this.applySalvage(outcome);
+    }
+
+    if (this.regenKey && Phaser.Input.Keyboard.JustDown(this.regenKey)) {
+      const nextSeed = `${Date.now()}`;
+      this.scene.restart({ seed: nextSeed });
+    }
+
+    if (this.seedPromptKey && Phaser.Input.Keyboard.JustDown(this.seedPromptKey)) {
+      const entered = window.prompt('World seed', this.world?.getSeedLabel() ?? '42');
+      if (entered !== null && entered.trim() !== '') {
+        this.scene.restart({ seed: entered.trim() });
+      }
+    }
   }
+
+  getWorld() { return this.world; }
+  getInventory() { return { ...this.inventory }; }
+  getFactory() { return this.factory; }
+  getCraftingPanel() { return this.craftingPanel; }
 
   private onPlayerLand(info: LandingInfo) {
     const kind = info.hardLanding ? 'hard landing' : 'landed';
     this.lastLandingText = `${kind}  fall ${info.fallDistance.toFixed(0)}px  impact ${info.impactSpeed.toFixed(0)}`;
   }
 
-  private refreshHud() {
-    if (!this.hud || !this.movement) return;
+  private applyHarvest(result: HarvestResult) {
+    if (result.ok && result.kind) {
+      this.inventory[result.kind] = (this.inventory[result.kind] ?? 0) + result.amount;
+    }
+    this.hudStatus?.setText(result.message);
+    this.refreshWorldHud(this.world?.getSeedLabel() ?? '');
+  }
+
+  private applySalvage(result: SalvageResult) {
+    if (result.ok) {
+      for (const [material, amount] of Object.entries(result.yields)) {
+        this.inventory[material] = (this.inventory[material] ?? 0) + amount;
+      }
+    }
+    this.hudStatus?.setText(result.message);
+    this.refreshWorldHud(this.world?.getSeedLabel() ?? '');
+  }
+
+  private refreshWorldHud(seedLabel: string) {
+    const nodes = this.world?.getResourceNodes() ?? [];
+    const copper = nodes.filter((node) => node.kind === 'copper' && node.remaining > 0).length;
+    const tin = nodes.filter((node) => node.kind === 'tin' && node.remaining > 0).length;
+    const salvage = this.world?.getSalvageProps().length ?? 0;
+    this.hudSeed?.setText(`World seed ${seedLabel}  ·  copper nodes ${copper}  ·  tin nodes ${tin}  ·  salvage ${salvage}`);
+    this.hudInventory?.setText(
+      `Inventory  copper ${this.inventory.copper ?? 0}  tin ${this.inventory.tin ?? 0}  wood ${this.inventory.wood ?? 0}`
+    );
+  }
+
+  private refreshMovementHud() {
+    if (!this.movementHud || !this.movement) return;
     const state = this.movement.getState();
     const contacts = this.movement.getContacts();
     const speed = Math.hypot(state.vx, state.vy);
-    this.hud.setText(
+    this.movementHud.setText(
       `mode ${state.mode}  spd ${speed.toFixed(0)}  vx ${state.vx.toFixed(0)}  ` +
         `ground ${contacts.grounded ? 'y' : 'n'}  climb ${this.movement.isClimbing() ? 'y' : 'n'}  ` +
-        `fall ${state.fallDistance.toFixed(0)}  last ${this.lastLandingText}`,
+        `fall ${state.fallDistance.toFixed(0)}  last ${this.lastLandingText}`
     );
   }
 }

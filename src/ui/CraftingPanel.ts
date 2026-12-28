@@ -14,7 +14,10 @@ export class CraftingPanel {
     private scene: Phaser.Scene,
     private crafting: CraftingHook
   ) {
-    this.status = this.scene.add.text(10, 40, 'Craft: waiting', { color: '#fff', wordWrap: { width: 760 } });
+    this.status = this.scene.add
+      .text(10, 40, 'Craft: waiting', { color: '#fff', wordWrap: { width: 330 } })
+      .setScrollFactor(0)
+      .setDepth(20);
   }
 
   attempt(request: CraftRequest): CraftResult {
@@ -27,7 +30,9 @@ export class CraftingPanel {
     actions.forEach((action, index) => {
       const button = this.scene.add
         .text(10, startY + index * 22, action.label, { color: '#ffdf7e', backgroundColor: '#222' })
-        .setInteractive({ useHandCursor: true });
+        .setInteractive({ useHandCursor: true })
+        .setScrollFactor(0)
+        .setDepth(20);
       button.on('pointerdown', () => this.attempt(action.request));
     });
   }
