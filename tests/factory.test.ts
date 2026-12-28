@@ -514,10 +514,13 @@ describe('factory render state', () => {
     const belt = factory.placeBelt(2, 3, Dir.East);
     factory.insertIntoBelt(belt, 'copper', 0.25);
     const state = factory.getRenderState();
-    expect(state.count).toBe(factory.getEntityCount());
+    expect(state.count).toBe(factory.getSlotCount());
+    expect(state.liveCount).toBe(factory.getEntityCount());
     expect(state.kind[belt]).toBe(1);
     expect(state.posX[belt]).toBe(2);
     expect(state.posY[belt]).toBe(3);
+    expect(state.alive[belt]).toBe(1);
+    expect(state.visible[belt]).toBe(1);
     expect(state.beltCount[belt]).toBe(1);
     expect(state.beltItem[belt * 4]).toBeGreaterThan(0);
   });
@@ -632,6 +635,7 @@ describe('batched tick scaling', () => {
       for (let i = 0; i < 60; i++) {
         const t0 = performance.now();
         factory.step();
+        factory.cullViewport(0, 0, 400, 240);
         samples.push(performance.now() - t0);
       }
       samples.sort((a, b) => a - b);
@@ -659,6 +663,7 @@ describe('batched tick scaling', () => {
         avgTickMs: Number(avg.toFixed(3)),
         p95TickMs: Number(p95.toFixed(3)),
         maxTickMs: Number(maxTickMs.toFixed(3)),
+        visible: factory.getVisibleCount(),
       }),
     );
   });

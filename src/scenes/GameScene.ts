@@ -12,6 +12,7 @@ import {
 import { FactorySimulator } from '../systems/Factory';
 import { FactoryRenderer } from '../systems/FactoryRenderer';
 import { placeSampleFactory } from '../systems/FactoryLayout';
+import { TILE_SIZE } from '../systems/worldData';
 import { CraftingPanel } from '../ui/CraftingPanel';
 import { useCrafting } from '../ui/useCrafting';
 
@@ -177,6 +178,7 @@ export class GameScene extends Phaser.Scene {
   update(_time: number, delta: number) {
     this.movement?.update(delta);
     this.factory.tick(delta);
+    this.cullFactoryViewport();
     this.factoryRenderer?.sync();
     this.refreshMovementHud();
     this.refreshFactoryHud();
@@ -292,8 +294,19 @@ export class GameScene extends Phaser.Scene {
     if (!this.hudFactory) return;
     const stats = this.factory.getTickStats();
     this.hudFactory.setText(
-      `Factory  entities ${stats.entityCount}  awake belts ${stats.awakeBelts}  ` +
+      `Factory  entities ${stats.entityCount}  visible ${stats.visibleCount}  awake belts ${stats.awakeBelts}  ` +
         `smelters ${stats.awakeSmelters}  assemblers ${stats.awakeAssemblers}  tick ${stats.simMs.toFixed(2)}ms`
+    );
+  }
+
+  private cullFactoryViewport() {
+    const cam = this.cameras.main;
+    const margin = TILE_SIZE * 2;
+    this.factory.cullViewport(
+      cam.worldView.x - margin,
+      cam.worldView.y - margin,
+      cam.worldView.x + cam.worldView.width + margin,
+      cam.worldView.y + cam.worldView.height + margin,
     );
   }
 
