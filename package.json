@@ -4,7 +4,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build"
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "test:worldgen": "node --experimental-strip-types scripts/test-worldgen.ts"
   },
   "dependencies": {
     "phaser": "^4.3.0"
