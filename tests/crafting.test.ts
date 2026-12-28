@@ -115,7 +115,7 @@ describe('hardness checks', () => {
       processId: 'mine_iron_ore'
     });
     expect(result.success).toBe(false);
-    expect(result.message).toMatch(/harder than the tool|glances off/i);
+    expect(result.message).toMatch(/harder than the tool|glances off|edge chatter/i);
   });
 
   it('fails when a bronze hammer cannot outmatch a bronze billet', () => {
@@ -127,7 +127,7 @@ describe('hardness checks', () => {
       processId: 'forge_bronze_billet'
     });
     expect(result.success).toBe(false);
-    expect(result.message).toMatch(/harder than the tool|too soft|glances off/i);
+    expect(result.message).toMatch(/harder than the tool|too soft|glances off|edge chatter/i);
   });
 
   it('lets a steel hammer forge a bronze billet', () => {
@@ -190,13 +190,13 @@ describe('heat and station checks', () => {
   it('fails bronze when heat is missing', () => {
     const result = engine.attempt(bronzeRequest({ heat: 0, station: undefined }));
     expect(result.success).toBe(false);
-    expect(result.message).toMatch(/heat|cold|furnace/i);
+    expect(result.message).toMatch(/heat|cold|furnace|firebox|heat soak/i);
   });
 
   it('fails bronze when heat is too low', () => {
     const result = engine.attempt(bronzeRequest({ heat: 800 }));
     expect(result.success).toBe(false);
-    expect(result.message).toMatch(/too cool|copper and tin/i);
+    expect(result.message).toMatch(/too cool|copper and tin|heat soak|unbonded/i);
   });
 
   it('fails steel in a furnace that cannot reach forge heat', () => {
@@ -219,7 +219,7 @@ describe('failure messages in game language', () => {
     {
       name: 'missing inputs',
       run: () => engine.attempt({ inputs: [] }),
-      pattern: /empty|nothing/i
+      pattern: /empty|nothing|hopper/i
     },
     {
       name: 'missing tin',

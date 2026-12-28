@@ -3,8 +3,8 @@
 export type SeedInput = string | number;
 
 export const TILE_SIZE = 20;
-export const WORLD_COLS = 128;
-export const WORLD_ROWS = 30;
+export const WORLD_COLS = 96;
+export const WORLD_ROWS = 96;
 export const WORLD_WIDTH = TILE_SIZE * WORLD_COLS;
 export const WORLD_HEIGHT = TILE_SIZE * WORLD_ROWS;
 
@@ -30,15 +30,22 @@ export type TileIndex = (typeof TileId)[keyof typeof TileId];
 
 export const TILE_COUNT = 13;
 
+/** Walkable top-down ground. Kept as SOLID_TILES for older callers. */
 export const SOLID_TILES: ReadonlySet<number> = new Set([
   TileId.Grass,
   TileId.Dirt,
-  TileId.Stone,
   TileId.Sand,
-  TileId.Bedrock,
   TileId.Moss,
   TileId.Clay,
   TileId.DryGrass,
+  TileId.Cave
+]);
+
+/** Top-down obstacles: water, rock faces, and map-edge bedrock. */
+export const BLOCKING_TILES: ReadonlySet<number> = new Set([
+  TileId.Stone,
+  TileId.Water,
+  TileId.Bedrock,
   TileId.CopperRock,
   TileId.TinRock,
   TileId.DeepStone
@@ -105,8 +112,8 @@ const SALVAGE_YIELDS: Record<SalvageKind, Record<string, number>> = {
   wood_crate: { wood: 3 },
   copper_scrap: { copper: 2 },
   tin_scrap: { tin: 2 },
-  mixed_scrap: { copper: 1, tin: 1 },
-  rusted_barrel: { tin: 1, wood: 1 }
+  mixed_scrap: { copper: 1, tin: 1, zinc_ore: 1, lead_ore: 1 },
+  rusted_barrel: { tin: 1, wood: 1, iron_ore: 1, coal: 1 }
 };
 
 export function hashSeed(seed: SeedInput): number {
@@ -250,18 +257,6 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
-function smoothHeights(heights: number[], passes = 2): number[] {
-  let current = heights.slice();
-  for (let p = 0; p < passes; p++) {
-    const next = current.slice();
-    for (let i = 1; i < current.length - 1; i++) {
-      next[i] = Math.round((current[i - 1]! + current[i]! * 2 + current[i + 1]!) / 4);
-    }
-    current = next;
-  }
-  return current;
-}
-
 function biomeFor(moisture: number, rugged: number, heightNorm: number): BiomeId {
   if (moisture > 0.57 && heightNorm > 0.46) return 'wetland';
   if (moisture < 0.42) return 'dunes';
@@ -276,21 +271,8 @@ function surfaceTile(biome: BiomeId): number {
   return TileId.Grass;
 }
 
-function subsurfaceTile(biome: BiomeId): number {
-  if (biome === 'dunes') return TileId.Sand;
-  if (biome === 'wetland') return TileId.Clay;
-  return TileId.Dirt;
-}
-
-function isSolid(tile: number): boolean {
-  return SOLID_TILES.has(tile);
-}
-
-function surfaceRowAt(tiles: number[][], col: number): number {
-  for (let row = 0; row < tiles.length; row++) {
-    if (isSolid(tiles[row]![col]!)) return row;
-  }
-  return tiles.length - 2;
+export function isBlockingTile(tile: number): boolean {
+  return BLOCKING_TILES.has(tile);
 }
 
 function columnClear(
@@ -320,274 +302,209 @@ export function generateWorldData(seed: SeedInput = 42, options: WorldGenOptions
   const caveNoise = new ValueNoise(new SeededRng(hashed ^ 0x27d4eb2f));
   const oreNoise = new ValueNoise(new SeededRng(hashed ^ 0x165667b1));
 
-  const minSurface = 8;
-  const maxSurface = rows - 8;
-  const rawHeights: number[] = [];
-  const biomes: BiomeId[] = [];
-
-  for (let col = 0; col < cols; col++) {
-    const nx = col / 28;
-    const heightSample = heightNoise.fbm1(nx, 5);
-    const ridge = Math.abs(heightNoise.fbm1(nx * 0.55 + 12, 3) - 0.5) * 2;
-    const moisture = moistNoise.fbm1(nx * 0.7 + 4, 4);
-    const rugged = ruggedNoise.fbm1(nx * 0.9 + 8, 3);
-    const combined = heightSample * 0.72 + ridge * 0.28;
-    const surface = Math.round(minSurface + combined * (maxSurface - minSurface));
-    rawHeights.push(clamp(surface, minSurface, maxSurface));
-    const heightNorm = (surface - minSurface) / Math.max(1, maxSurface - minSurface);
-    biomes.push(biomeFor(moisture, rugged, heightNorm));
-  }
-
-  const surfaceRows = smoothHeights(rawHeights, 2);
   const spawnCol = Math.floor(cols / 2);
-  const spawnSurface = surfaceRows[spawnCol]!;
-  const clearingRadius = 7;
-  for (let col = spawnCol - clearingRadius; col <= spawnCol + clearingRadius; col++) {
-    if (col < 0 || col >= cols) continue;
-    const falloff = Math.abs(col - spawnCol) / clearingRadius;
-    surfaceRows[col] = Math.round(spawnSurface * (1 - falloff * 0.15) + surfaceRows[col]! * (falloff * 0.15));
-    biomes[col] = 'meadow';
-  }
-  for (let col = spawnCol - 3; col <= spawnCol + 3; col++) {
-    if (col >= 0 && col < cols) surfaceRows[col] = spawnSurface;
-  }
+  const spawnRow = Math.floor(rows / 2);
+  const tiles: number[][] = Array.from({ length: rows }, () => Array<number>(cols).fill(TileId.Grass));
+  const biomeGrid: BiomeId[][] = Array.from({ length: rows }, () => Array<BiomeId>(cols).fill('meadow'));
+  const biomes: BiomeId[] = [];
+  const surfaceRows: number[] = [];
 
-  const sortedHeights = surfaceRows.slice().sort((a, b) => a - b);
-  const waterTable = sortedHeights[Math.floor(cols * 0.7)]!;
-  const tiles: number[][] = Array.from({ length: rows }, () => Array<number>(cols).fill(TileId.Air));
+  for (let row = 0; row < rows; row++) {
+    for (let col = 0; col < cols; col++) {
+      const height = heightNoise.fbm2(col / 22, row / 22, 4);
+      const moisture = moistNoise.fbm2(col / 18, row / 18, 4);
+      const rugged = ruggedNoise.fbm2(col / 16, row / 16, 3);
+      const biome = biomeFor(moisture, rugged, 1 - height);
+      biomeGrid[row]![col] = biome;
+      tiles[row]![col] = surfaceTile(biome);
 
-  for (let col = 0; col < cols; col++) {
-    const surface = surfaceRows[col]!;
-    const biome = biomes[col]!;
-    const dirtDepth = biome === 'highland' ? 2 : biome === 'dunes' ? 4 : 3;
-
-    if (surface > waterTable && Math.abs(col - spawnCol) > clearingRadius) {
-      for (let row = waterTable; row < surface; row++) {
-        tiles[row]![col] = TileId.Water;
+      const distSpawn = Math.hypot(col - spawnCol, row - spawnRow);
+      if (distSpawn <= 8) {
+        biomeGrid[row]![col] = 'meadow';
+        tiles[row]![col] = TileId.Grass;
+        continue;
       }
-    } else if (biome === 'wetland' && surface > spawnSurface && Math.abs(col - spawnCol) > clearingRadius) {
-      for (let row = Math.max(0, surface - 2); row < surface; row++) {
-        tiles[row]![col] = TileId.Water;
-      }
-    }
 
-    for (let row = surface; row < rows; row++) {
-      const depth = row - surface;
-      if (row >= rows - 2) {
+      if (row === 0 || col === 0 || row === rows - 1 || col === cols - 1) {
         tiles[row]![col] = TileId.Bedrock;
-      } else if (depth === 0) {
-        tiles[row]![col] = surfaceTile(biome);
-      } else if (depth <= dirtDepth) {
-        tiles[row]![col] = subsurfaceTile(biome);
-      } else if (row > rows - 7) {
-        tiles[row]![col] = TileId.DeepStone;
-      } else {
-        const ore = oreNoise.fbm2(col / 9, row / 7, 3);
-        if (ore > 0.72) tiles[row]![col] = TileId.CopperRock;
-        else if (ore < 0.28) tiles[row]![col] = TileId.TinRock;
-        else tiles[row]![col] = TileId.Stone;
+        continue;
       }
-    }
-  }
 
-  // Carve coherent caves below the surface, keeping spawn footing intact.
-  for (let row = 0; row < rows - 3; row++) {
-    for (let col = 2; col < cols - 2; col++) {
-      const surface = surfaceRows[col]!;
-      if (row < surface + 4) continue;
-      if (Math.abs(col - spawnCol) <= 5 && row <= spawnSurface + 8) continue;
-      const cave = caveNoise.fbm2(col / 11, row / 8, 4);
-      const pocket = caveNoise.sample2(col / 5.5, row / 5.5);
-      if (cave > 0.64 && pocket > 0.58 && tiles[row]![col] !== TileId.Bedrock) {
+      if (moisture > 0.62 && height < 0.42) {
+        tiles[row]![col] = TileId.Water;
+        continue;
+      }
+
+      const ore = oreNoise.fbm2(col / 9, row / 8, 3);
+      if (biome === 'highland' && rugged > 0.58) {
+        tiles[row]![col] = ore > 0.7 ? TileId.CopperRock : TileId.Stone;
+      } else if (ore > 0.78) {
+        tiles[row]![col] = TileId.CopperRock;
+      } else if (ore < 0.22) {
+        tiles[row]![col] = TileId.TinRock;
+      } else if (caveNoise.fbm2(col / 12, row / 12, 3) > 0.68) {
         tiles[row]![col] = TileId.Cave;
+      } else if (biome === 'wetland' && moisture > 0.55) {
+        tiles[row]![col] = TileId.Clay;
       }
     }
   }
 
   for (let col = 0; col < cols; col++) {
-    const surface = surfaceRowAt(tiles, col);
-    for (let row = surface + 1; row < rows; row++) {
-      if (tiles[row]![col] === TileId.Air) tiles[row]![col] = TileId.Cave;
-    }
-  }
-
-  // Natural stone outcrops away from spawn.
-  for (let i = 0; i < 10; i++) {
-    const col = rng.int(4, cols - 5);
-    if (Math.abs(col - spawnCol) < 12) continue;
-    if (biomes[col] !== 'highland' && !rng.chance(0.35)) continue;
-    const height = rng.int(1, 3);
-    const surface = surfaceRows[col]!;
-    for (let h = 1; h <= height; h++) {
-      const row = surface - h;
-      if (row < 1) break;
-      tiles[row]![col] = TileId.Stone;
-      if (rng.chance(0.5) && col + 1 < cols) tiles[row]![col + 1] = TileId.Stone;
-    }
-    surfaceRows[col] = surfaceRowAt(tiles, col);
+    biomes.push(biomeGrid[spawnRow]![col]!);
+    surfaceRows.push(spawnRow);
   }
 
   const occupied = new Set<string>();
-  for (let col = spawnCol - 4; col <= spawnCol + 4; col++) occupied.add(String(col));
+  const occupy = (col: number, row: number) => occupied.add(`${col},${row}`);
+  const isFree = (col: number, row: number) => !occupied.has(`${col},${row}`);
+  for (let row = spawnRow - 4; row <= spawnRow + 4; row++) {
+    for (let col = spawnCol - 4; col <= spawnCol + 4; col++) occupy(col, row);
+  }
+
+  const walkable = (col: number, row: number) => {
+    if (col < 2 || row < 2 || col >= cols - 2 || row >= rows - 2) return false;
+    return !isBlockingTile(tiles[row]![col]!);
+  };
+
+  const findWalkable = (col: number, row: number): { col: number; row: number } | undefined => {
+    for (let radius = 0; radius <= 6; radius++) {
+      for (let dy = -radius; dy <= radius; dy++) {
+        for (let dx = -radius; dx <= radius; dx++) {
+          const nextCol = col + dx;
+          const nextRow = row + dy;
+          if (walkable(nextCol, nextRow) && isFree(nextCol, nextRow)) return { col: nextCol, row: nextRow };
+        }
+      }
+    }
+    return undefined;
+  };
 
   const nodes: ResourceNodeData[] = [];
   const placeNode = (
     kind: ResourceKind,
     col: number,
+    row: number,
     richness: NodeRichness,
     maxYield: number
   ): boolean => {
-    if (col < 2 || col >= cols - 2) return false;
     if (!columnClear(occupied, col, 1)) return false;
-    const row = surfaceRowAt(tiles, col);
-    if (row <= 1 || row >= rows - 2) return false;
-    if (row > 0 && tiles[row - 1]![col] === TileId.Water) return false;
-    const x = col * tileSize + tileSize / 2;
-    const y = row * tileSize - 8;
+    const spot = findWalkable(col, row);
+    if (!spot) return false;
     nodes.push({
       id: `${kind}-${nodes.length}`,
       kind,
-      x,
-      y,
-      tileX: col,
-      tileY: row,
+      x: spot.col * tileSize + tileSize / 2,
+      y: spot.row * tileSize + tileSize / 2,
+      tileX: spot.col,
+      tileY: spot.row,
       remaining: maxYield,
       maxYield,
       richness
     });
-    markOccupied(occupied, col, 1);
+    occupy(spot.col, spot.row);
+    markOccupied(occupied, spot.col, 1);
+    tiles[spot.row]![spot.col] = kind === 'copper' ? TileId.CopperRock : TileId.TinRock;
     return true;
   };
 
-  const tryPlaceNear = (
-    kind: ResourceKind,
-    preferredCols: number[],
-    richness: NodeRichness,
-    maxYield: number
-  ): boolean => {
-    for (const col of preferredCols) {
-      if (placeNode(kind, col, richness, maxYield)) return true;
-    }
-    return false;
-  };
-
-  // Starter-accessible copper and tin around the spawn clearing.
-  tryPlaceNear('copper', [spawnCol - 8, spawnCol - 9, spawnCol - 7, spawnCol - 10], 'starter', 12);
-  tryPlaceNear('copper', [spawnCol + 8, spawnCol + 9, spawnCol + 7, spawnCol + 10], 'starter', 10);
-  tryPlaceNear('tin', [spawnCol - 12, spawnCol - 13, spawnCol - 11, spawnCol + 12], 'starter', 10);
-  tryPlaceNear('tin', [spawnCol + 13, spawnCol + 14, spawnCol + 11, spawnCol - 14], 'starter', 8);
-
-  const copperTargets: number[] = [];
-  const tinTargets: number[] = [];
-  for (let col = 3; col < cols - 3; col++) {
-    if (Math.abs(col - spawnCol) < 16) continue;
-    if (biomes[col] === 'highland' || biomes[col] === 'meadow') copperTargets.push(col);
-    if (biomes[col] === 'dunes' || biomes[col] === 'wetland' || biomes[col] === 'meadow') tinTargets.push(col);
-  }
-  rng.shuffle(copperTargets);
-  rng.shuffle(tinTargets);
+  placeNode('copper', spawnCol - 8, spawnRow, 'starter', 12);
+  placeNode('copper', spawnCol + 8, spawnRow + 2, 'starter', 10);
+  placeNode('tin', spawnCol - 12, spawnRow - 3, 'starter', 10);
+  placeNode('tin', spawnCol + 13, spawnRow + 4, 'starter', 8);
 
   const placeFarDeposits = (
     kind: ResourceKind,
-    preferred: number[],
     targetCount: number,
     richYield: [number, number],
     standardYield: [number, number]
   ): number => {
     let placed = 0;
-    const tryCols = (columns: number[]) => {
-      for (const col of columns) {
-        if (placed >= targetCount) break;
-        const rich = Math.abs(col - spawnCol) > cols * 0.28;
-        const yieldRange = rich ? richYield : standardYield;
-        if (placeNode(kind, col, rich ? 'rich' : 'standard', rng.int(yieldRange[0], yieldRange[1]))) {
-          placed++;
-        }
+    let attempts = 0;
+    while (placed < targetCount && attempts < 240) {
+      attempts++;
+      const col = rng.int(3, cols - 4);
+      const row = rng.int(3, rows - 4);
+      const dist = Math.hypot(col - spawnCol, row - spawnRow);
+      if (dist < 16) continue;
+      const rich = dist > cols * 0.28;
+      const yieldRange = rich ? richYield : standardYield;
+      if (placeNode(kind, col, row, rich ? 'rich' : 'standard', rng.int(yieldRange[0], yieldRange[1]))) {
+        placed++;
       }
-    };
-    tryCols(preferred);
-    if (placed < targetCount) {
-      const fallback: number[] = [];
-      for (let col = 3; col < cols - 3; col++) {
-        if (Math.abs(col - spawnCol) >= 16) fallback.push(col);
-      }
-      rng.shuffle(fallback);
-      tryCols(fallback);
     }
     return placed;
   };
 
-  placeFarDeposits('copper', copperTargets, 8, [24, 36], [14, 20]);
-  placeFarDeposits('tin', tinTargets, 7, [20, 32], [12, 18]);
+  placeFarDeposits('copper', 8, [24, 36], [14, 20]);
+  placeFarDeposits('tin', 7, [20, 32], [12, 18]);
 
   const salvage: SalvagePropData[] = [];
   const salvageKinds: SalvageKind[] = ['wood_crate', 'copper_scrap', 'tin_scrap', 'mixed_scrap', 'rusted_barrel'];
-  const tryPlaceSalvage = (col: number): boolean => {
-    if (col < 2 || col >= cols - 2) return false;
+  const tryPlaceSalvage = (col: number, row: number): boolean => {
     if (Math.abs(col - spawnCol) < 8) return false;
     if (!columnClear(occupied, col, 0)) return false;
-    const row = surfaceRowAt(tiles, col);
-    if (row <= 1 || (row > 0 && tiles[row - 1]![col] === TileId.Water)) return false;
+    const spot = findWalkable(col, row);
+    if (!spot || Math.hypot(spot.col - spawnCol, spot.row - spawnRow) < 8) return false;
     const kind = rng.pick(salvageKinds);
     salvage.push({
       id: `salvage-${salvage.length}`,
       kind,
-      x: col * tileSize + tileSize / 2,
-      y: row * tileSize - 7,
-      tileX: col,
-      tileY: row,
+      x: spot.col * tileSize + tileSize / 2,
+      y: spot.row * tileSize + tileSize / 2,
+      tileX: spot.col,
+      tileY: spot.row,
       yields: { ...SALVAGE_YIELDS[kind] }
     });
-    markOccupied(occupied, col, 0);
+    occupy(spot.col, spot.row);
+    markOccupied(occupied, spot.col, 0);
     return true;
   };
 
-  const clusterCount = 7;
-  for (let cluster = 0; cluster < clusterCount; cluster++) {
-    let center = rng.int(4, cols - 5);
+  for (let cluster = 0; cluster < 7; cluster++) {
+    let col = rng.int(4, cols - 5);
+    let row = rng.int(4, rows - 5);
     let attempts = 0;
-    while ((Math.abs(center - spawnCol) < 10 || !columnClear(occupied, center, 0)) && attempts < 32) {
-      center = rng.int(4, cols - 5);
+    while ((Math.hypot(col - spawnCol, row - spawnRow) < 10 || !columnClear(occupied, col, 0)) && attempts < 32) {
+      col = rng.int(4, cols - 5);
+      row = rng.int(4, rows - 5);
       attempts++;
     }
-    if (Math.abs(center - spawnCol) < 10) continue;
+    if (Math.hypot(col - spawnCol, row - spawnRow) < 10) continue;
     const members = rng.int(2, 4);
     for (let m = 0; m < members; m++) {
-      tryPlaceSalvage(clamp(center + rng.int(-2, 2), 2, cols - 3));
+      tryPlaceSalvage(clamp(col + rng.int(-2, 2), 2, cols - 3), clamp(row + rng.int(-2, 2), 2, rows - 3));
     }
   }
 
   if (salvage.length < 8) {
-    const fallback: number[] = [];
-    for (let col = 3; col < cols - 3; col++) fallback.push(col);
-    rng.shuffle(fallback);
-    for (const col of fallback) {
-      if (salvage.length >= 8) break;
-      tryPlaceSalvage(col);
+    for (let i = 0; i < 40 && salvage.length < 8; i++) {
+      tryPlaceSalvage(rng.int(3, cols - 4), rng.int(3, rows - 4));
     }
   }
 
   const decorations: DecorationData[] = [];
-  for (let col = 2; col < cols - 2; col++) {
-    if (Math.abs(col - spawnCol) <= 3) continue;
-    if (!rng.chance(biomes[col] === 'meadow' ? 0.18 : biomes[col] === 'wetland' ? 0.22 : 0.08)) continue;
-    if (!columnClear(occupied, col, 0)) continue;
-    const row = surfaceRowAt(tiles, col);
-    if (row <= 1 || (row > 0 && tiles[row - 1]![col] === TileId.Water)) continue;
+  for (let i = 0; i < 80; i++) {
+    const col = rng.int(2, cols - 3);
+    const row = rng.int(2, rows - 3);
+    if (Math.hypot(col - spawnCol, row - spawnRow) <= 5) continue;
+    if (!walkable(col, row) || !isFree(col, row)) continue;
+    const biome = biomeGrid[row]![col]!;
+    if (!rng.chance(biome === 'meadow' ? 0.55 : biome === 'wetland' ? 0.6 : 0.35)) continue;
     const kind =
-      biomes[col] === 'wetland' ? 'reed' :
-      biomes[col] === 'highland' ? (rng.chance(0.5) ? 'rock' : 'bush') :
-      biomes[col] === 'dunes' ? 'rock' :
+      biome === 'wetland' ? 'reed' :
+      biome === 'highland' ? (rng.chance(0.5) ? 'rock' : 'bush') :
+      biome === 'dunes' ? 'rock' :
       rng.chance(0.55) ? 'tree' : 'bush';
     decorations.push({
       id: `deco-${decorations.length}`,
       kind,
       x: col * tileSize + tileSize / 2,
-      y: row * tileSize
+      y: row * tileSize + tileSize / 2
     });
+    occupy(col, row);
   }
 
-  const spawnRow = surfaceRowAt(tiles, spawnCol);
   return {
     seed: hashed,
     seedLabel: seedLabel(seed),
@@ -598,12 +515,12 @@ export function generateWorldData(seed: SeedInput = 42, options: WorldGenOptions
     height: rows * tileSize,
     tiles,
     biomes,
-    surfaceRows: surfaceRows.map((_, col) => surfaceRowAt(tiles, col)),
+    surfaceRows,
     spawn: {
       tileX: spawnCol,
       tileY: spawnRow,
       x: spawnCol * tileSize + tileSize / 2,
-      y: spawnRow * tileSize - 20
+      y: spawnRow * tileSize + tileSize / 2
     },
     nodes,
     salvage,
@@ -624,5 +541,5 @@ export function worldFingerprint(data: WorldData): string {
 }
 
 export function isSolidTile(tile: number): boolean {
-  return isSolid(tile);
+  return isBlockingTile(tile);
 }

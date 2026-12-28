@@ -51,7 +51,7 @@ const stationItems: Item[] = Object.values(stations).map((station) => ({
   id: station.id,
   name: station.name,
   kind: 'station',
-  materialId: station.id === 'campfire' ? 'wood' : 'stone',
+  materialId: station.id === 'campfire' || station.id === 'hands' || station.id === 'workbench' ? 'wood' : 'stone',
   maxHeat: station.maxHeat,
   stackable: false
 }));

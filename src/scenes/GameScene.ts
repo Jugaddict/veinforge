@@ -1,6 +1,9 @@
 import Phaser from 'phaser';
-import { MovementController, type LandingInfo } from '../systems/Movement';
+import { FreeRoamController } from '../systems/FreeRoamController';
 import { CraftingEngine } from '../systems/Crafting';
+import { Inventory } from '../systems/Inventory';
+import { Mining, oreForVein } from '../systems/Mining';
+import { Workshop } from '../systems/Workshop';
 import {
   WorldGenerator,
   resolveSeedFromUrl,
@@ -18,19 +21,20 @@ interface GameSceneData {
 }
 
 export class GameScene extends Phaser.Scene {
-  private movement?: MovementController;
+  private movement?: FreeRoamController;
   private crafting = new CraftingEngine();
-  private craftingHook = useCrafting(this.crafting);
+  private inventory = Inventory.starter();
+  private workshop = Workshop.starter();
+  private mining = new Mining(this.crafting);
+  private craftingHook = useCrafting(this.crafting, this.inventory, this.workshop);
   private craftingPanel?: CraftingPanel;
   private world?: WorldGenerator;
   private factory = new FactorySimulator();
-  private inventory: Record<string, number> = { copper: 0, tin: 0, wood: 0 };
   private hudSeed?: Phaser.GameObjects.Text;
   private hudInventory?: Phaser.GameObjects.Text;
   private hudPrompt?: Phaser.GameObjects.Text;
   private hudStatus?: Phaser.GameObjects.Text;
   private movementHud?: Phaser.GameObjects.Text;
-  private lastLandingText = 'none';
   private interactKey?: Phaser.Input.Keyboard.Key;
   private regenKey?: Phaser.Input.Keyboard.Key;
   private seedPromptKey?: Phaser.Input.Keyboard.Key;
@@ -40,113 +44,99 @@ export class GameScene extends Phaser.Scene {
   create(data: GameSceneData = {}) {
     this.events.off('world-harvest');
     this.events.off('world-salvage');
+    this.events.off('world-station');
     this.factory = new FactorySimulator();
-    this.inventory = { copper: 0, tin: 0, wood: 0 };
-    this.lastLandingText = 'none';
+    this.inventory = Inventory.starter();
+    this.workshop = Workshop.starter();
+    this.mining = new Mining(this.crafting);
+    this.craftingHook = useCrafting(this.crafting, this.inventory, this.workshop);
+    const selectStation = this.craftingHook.selectStation;
+    this.craftingHook.selectStation = (stationId: string) => {
+      const player = this.movement?.getPlayer();
+      const station = this.world?.getStations().find((entry) => entry.id === stationId);
+      if (player && station && this.world && !this.world.inRange(player.x, player.y, station.x, station.y, 56)) {
+        const result = { success: false, message: 'Move closer to that station. The bench is out of reach.' };
+        return result;
+      }
+      return selectStation(stationId);
+    };
 
     const seed = data.seed ?? resolveSeedFromUrl(42);
     writeSeedToUrl(seed);
 
     this.world = new WorldGenerator(this, seed);
     const worldData = this.world.generate();
+    this.world.setHarvestGate((node) => {
+      const check = this.mining.check(node.kind, this.inventory.getActiveTool());
+      return { allow: check.success, message: check.message };
+    });
     const spawn = this.world.getSpawnPoint();
     const size = this.world.getWorldSize();
 
     this.physics.world.setBounds(0, 0, size.width, size.height);
     this.cameras.main.setBounds(0, 0, size.width, size.height);
-    this.cameras.main.setBackgroundColor(0x87b7d9);
+    this.cameras.main.setBackgroundColor(0x2a3324);
 
-    this.add.rectangle(175, 112, 350, 224, 0x101418, 0.55).setScrollFactor(0).setDepth(19);
-    this.add.rectangle(610, 70, 370, 124, 0x101418, 0.55).setScrollFactor(0).setDepth(19);
-    this.add.text(10, 10, 'WASD/Arrows move · Space jump · Shift sprint · Ctrl/C crouch', {
-      color: '#fff',
-      fontSize: '12px',
-      wordWrap: { width: 330 }
+    this.add.rectangle(200, 92, 384, 168, 0x161310, 0.82).setScrollFactor(0).setDepth(19)
+      .setStrokeStyle(2, 0x8a4b2a, 1);
+    this.add.text(16, 14, 'WASD / ARROWS  FREE ROAM    SHIFT SPRINT    CTRL CROUCH', {
+      color: '#e6dcc8',
+      fontSize: '11px',
+      fontFamily: 'monospace'
     }).setScrollFactor(0).setDepth(20);
 
-    this.craftingPanel = new CraftingPanel(this, this.craftingHook);
-    this.craftingPanel.attempt({
-      inputs: [
-        { id: 'copper', quantity: 9 },
-        { id: 'tin', quantity: 1 }
-      ],
-      heat: 1100,
-      station: 'furnace',
-      tools: ['copper_tongs', 'clay_crucible']
+    const panelX = Math.max(808, this.scale.width - 468);
+    this.craftingPanel = new CraftingPanel(this, this.craftingHook, this.inventory, this.workshop);
+    this.craftingPanel.mountGameplay(panelX, 12);
+    this.craftingPanel.render({
+      success: true,
+      message: 'Shop floor live. Walk the claim, work nearby veins and stations, and run recipes from the bag.'
     });
-    this.craftingPanel.addActions([
-      {
-        label: 'Alloy bronze (9 copper + 1 tin, furnace)',
-        request: {
-          inputs: [
-            { id: 'copper', quantity: 9 },
-            { id: 'tin', quantity: 1 }
-          ],
-          heat: 1100,
-          station: 'furnace',
-          tools: ['copper_tongs', 'clay_crucible']
-        }
-      },
-      {
-        label: 'Alloy bronze with no heat',
-        request: {
-          inputs: [
-            { id: 'copper', quantity: 9 },
-            { id: 'tin', quantity: 1 }
-          ],
-          heat: 0,
-          tools: ['copper_tongs', 'clay_crucible']
-        }
-      },
-      {
-        label: 'Alloy steel (iron + carbon, forge)',
-        request: {
-          inputs: [
-            { id: 'iron', quantity: 1 },
-            { id: 'carbon', quantity: 1 }
-          ],
-          heat: 1300,
-          station: 'forge',
-          tools: ['iron_tongs', 'clay_crucible']
-        }
-      },
-      {
-        label: 'Mine iron ore with bronze pickaxe',
-        request: {
-          inputs: ['iron_ore'],
-          tools: ['bronze_pickaxe'],
-          processId: 'mine_iron_ore'
-        }
-      }
-    ], 118);
-    this.add.text(10, 210, this.factory.addMachine('smelter'), { color: '#cfe0ff' }).setScrollFactor(0).setDepth(20);
-
-    this.hudSeed = this.add.text(430, 16, '', {
-      color: '#f4f0e6',
-      fontSize: '12px',
-      wordWrap: { width: 350 }
+    this.add.text(16, 132, this.factory.addMachine('smelter'), {
+      color: '#d0893a',
+      fontSize: '11px',
+      fontFamily: 'monospace'
     }).setScrollFactor(0).setDepth(20);
-    this.hudInventory = this.add.text(430, 48, '', { color: '#f4f0e6', fontSize: '12px' }).setScrollFactor(0).setDepth(20);
-    this.hudPrompt = this.add.text(430, 68, '', { color: '#ffe08a', fontSize: '12px' }).setScrollFactor(0).setDepth(20);
-    this.hudStatus = this.add.text(430, 88, 'E mine/salvage · N new seed · P enter seed', {
-      color: '#f4f0e6',
-      fontSize: '12px',
-      wordWrap: { width: 350 }
-    }).setScrollFactor(0).setDepth(20);
-    this.movementHud = this.add.text(10, 576, '', { color: '#efe6c9', fontSize: '12px' })
-      .setScrollFactor(0)
-      .setDepth(20);
 
-    this.movement = new MovementController(this, spawn.x, spawn.y);
-    const ground = this.world.getGroundColliders();
-    this.movement.bindWorld({ solids: ground });
-    this.movement.setLandHandler((info) => this.onPlayerLand(info));
+    this.hudSeed = this.add.text(16, 34, '', {
+      color: '#e6dcc8',
+      fontSize: '11px',
+      fontFamily: 'monospace',
+      wordWrap: { width: 360 }
+    }).setScrollFactor(0).setDepth(20);
+    this.hudInventory = this.add.text(16, 68, '', {
+      color: '#e6dcc8',
+      fontSize: '11px',
+      fontFamily: 'monospace',
+      wordWrap: { width: 360 }
+    }).setScrollFactor(0).setDepth(20);
+    this.hudPrompt = this.add.text(16, 104, '', {
+      color: '#f0c27a',
+      fontSize: '11px',
+      fontFamily: 'monospace'
+    }).setScrollFactor(0).setDepth(20);
+    this.hudStatus = this.add.text(16, 148, 'E WORK NEARBY VEIN / STATION / SALVAGE    N NEW SEED    P ENTER SEED', {
+      color: '#e6dcc8',
+      fontSize: '11px',
+      fontFamily: 'monospace',
+      wordWrap: { width: 360 }
+    }).setScrollFactor(0).setDepth(20);
+    this.movementHud = this.add.text(16, this.scale.height - 24, '', {
+      color: '#cbb89a',
+      fontSize: '11px',
+      fontFamily: 'monospace'
+    }).setScrollFactor(0).setDepth(20);
+
+    this.movement = new FreeRoamController(this, spawn.x, spawn.y);
+    const solids = this.world.getGroundColliders();
+    this.movement.bindWorld(solids);
     const player = this.movement.getPlayer();
-    if (ground) this.physics.add.collider(player, ground);
-    this.cameras.main.startFollow(player, true, 0.12, 0.12);
+    this.cameras.main.startFollow(player, true, 0.14, 0.14);
+    this.world.setInteractor(player.x, player.y);
 
     this.events.on('world-harvest', (harvest: HarvestResult) => this.applyHarvest(harvest));
     this.events.on('world-salvage', (salvage: SalvageResult) => this.applySalvage(salvage));
+    this.events.on('world-station', (station: { id: string }) => this.applyStation(station.id));
 
     this.interactKey = this.input.keyboard?.addKey(Phaser.Input.Keyboard.KeyCodes.E);
     this.regenKey = this.input.keyboard?.addKey(Phaser.Input.Keyboard.KeyCodes.N);
@@ -160,17 +150,21 @@ export class GameScene extends Phaser.Scene {
     this.movement?.update(delta);
     this.factory.tick(delta);
     this.refreshMovementHud();
+    this.hudInventory?.setText(`BAG  ${this.inventory.summary(8)}`);
 
     const player = this.movement?.getPlayer();
     if (player && this.world) {
+      this.world.setInteractor(player.x, player.y);
       const nearby = this.world.getNearbyInteractable(player.x, player.y);
-      this.hudPrompt?.setText(nearby ? `E: ${nearby.label}` : '');
+      this.hudPrompt?.setText(nearby ? `E  ${nearby.label}  ${nearby.distance.toFixed(0)}px` : '');
     }
 
     if (this.interactKey && Phaser.Input.Keyboard.JustDown(this.interactKey) && player && this.world) {
       const outcome = this.world.interactNearest(player.x, player.y);
       if (outcome && 'nodeId' in outcome) this.applyHarvest(outcome);
-      else if (outcome) this.applySalvage(outcome);
+      else if (outcome && outcome.propId && this.world.getStations().some((station) => station.id === outcome.propId)) {
+        this.applyStation(outcome.propId);
+      } else if (outcome) this.applySalvage(outcome);
     }
 
     if (this.regenKey && Phaser.Input.Keyboard.JustDown(this.regenKey)) {
@@ -187,31 +181,50 @@ export class GameScene extends Phaser.Scene {
   }
 
   getWorld() { return this.world; }
-  getInventory() { return { ...this.inventory }; }
+  getInventory() { return this.inventory.snapshot(); }
+  getBag() { return this.inventory; }
+  getWorkshop() { return this.workshop; }
   getFactory() { return this.factory; }
   getCraftingPanel() { return this.craftingPanel; }
 
-  private onPlayerLand(info: LandingInfo) {
-    const kind = info.hardLanding ? 'hard landing' : 'landed';
-    this.lastLandingText = `${kind}  fall ${info.fallDistance.toFixed(0)}px  impact ${info.impactSpeed.toFixed(0)}`;
-  }
-
   private applyHarvest(result: HarvestResult) {
     if (result.ok && result.kind) {
-      this.inventory[result.kind] = (this.inventory[result.kind] ?? 0) + result.amount;
+      this.inventory.add(oreForVein(result.kind), result.amount);
     }
-    this.hudStatus?.setText(result.message);
+    const message = result.ok && result.kind
+      ? `Pick bit the ${result.kind} face. Bagged ${result.amount} ${oreForVein(result.kind).replace(/_/g, ' ')}. ${result.remaining} left in the vein.`
+      : result.message;
+    this.hudStatus?.setText(message);
+    this.craftingPanel?.render({ success: result.ok, message });
     this.refreshWorldHud(this.world?.getSeedLabel() ?? '');
   }
 
   private applySalvage(result: SalvageResult) {
     if (result.ok) {
       for (const [material, amount] of Object.entries(result.yields)) {
-        this.inventory[material] = (this.inventory[material] ?? 0) + amount;
+        this.inventory.add(material, amount);
       }
     }
-    this.hudStatus?.setText(result.message);
+    const message = result.ok
+      ? `Salvage broken down. ${Object.entries(result.yields).map(([id, amount]) => `${amount} ${id.replace(/_/g, ' ')}`).join(', ')} into the bag.`
+      : result.message;
+    this.hudStatus?.setText(message);
     this.refreshWorldHud(this.world?.getSeedLabel() ?? '');
+  }
+
+  private applyStation(stationId: string) {
+    const player = this.movement?.getPlayer();
+    const station = this.world?.getStations().find((entry) => entry.id === stationId);
+    if (!player || !station || !this.world?.inRange(player.x, player.y, station.x, station.y, 56)) {
+      const message = 'Move closer to that station. The bench is out of reach.';
+      this.hudStatus?.setText(message);
+      this.craftingPanel?.render({ success: false, message });
+      return;
+    }
+    const result = this.workshop.select(stationId);
+    this.hudStatus?.setText(result.message);
+    this.craftingPanel?.render(result);
+    this.craftingPanel?.refresh();
   }
 
   private refreshWorldHud(seedLabel: string) {
@@ -219,21 +232,26 @@ export class GameScene extends Phaser.Scene {
     const copper = nodes.filter((node) => node.kind === 'copper' && node.remaining > 0).length;
     const tin = nodes.filter((node) => node.kind === 'tin' && node.remaining > 0).length;
     const salvage = this.world?.getSalvageProps().length ?? 0;
-    this.hudSeed?.setText(`World seed ${seedLabel}  ·  copper nodes ${copper}  ·  tin nodes ${tin}  ·  salvage ${salvage}`);
-    this.hudInventory?.setText(
-      `Inventory  copper ${this.inventory.copper ?? 0}  tin ${this.inventory.tin ?? 0}  wood ${this.inventory.wood ?? 0}`
-    );
+    this.hudSeed?.setText(`SEED ${seedLabel}   CU ${copper}   SN ${tin}   SALVAGE ${salvage}`);
+    this.hudInventory?.setText(`BAG  ${this.inventory.summary(8)}`);
+    this.syncWorldStations();
+    this.craftingPanel?.refresh();
+  }
+
+  private syncWorldStations() {
+    if (!this.world) return;
+    if (this.workshop.owns('furnace')) this.world.placeStation('furnace');
+    if (this.workshop.owns('forge')) this.world.placeStation('forge');
   }
 
   private refreshMovementHud() {
     if (!this.movementHud || !this.movement) return;
     const state = this.movement.getState();
-    const contacts = this.movement.getContacts();
+    const player = this.movement.getPlayer();
     const speed = Math.hypot(state.vx, state.vy);
     this.movementHud.setText(
-      `mode ${state.mode}  spd ${speed.toFixed(0)}  vx ${state.vx.toFixed(0)}  ` +
-        `ground ${contacts.grounded ? 'y' : 'n'}  climb ${this.movement.isClimbing() ? 'y' : 'n'}  ` +
-        `fall ${state.fallDistance.toFixed(0)}  last ${this.lastLandingText}`
+      `FREE ROAM   SPD ${speed.toFixed(0)}   VX ${state.vx.toFixed(0)}   VY ${state.vy.toFixed(0)}   ` +
+        `X ${player.x.toFixed(0)}   Y ${player.y.toFixed(0)}`
     );
   }
 }

@@ -5,7 +5,7 @@ import {
   TileId,
   generateWorldData,
   hashSeed,
-  isSolidTile,
+  isBlockingTile,
   type ResourceKind,
   type ResourceNodeData,
   type SalvageKind,
@@ -58,13 +58,26 @@ export interface SalvageResult {
 }
 
 export interface NearbyInteractable {
-  type: 'node' | 'salvage';
+  type: 'node' | 'salvage' | 'station';
   id: string;
   x: number;
   y: number;
   distance: number;
   label: string;
 }
+
+export interface WorldStationData {
+  id: string;
+  x: number;
+  y: number;
+}
+
+export interface HarvestGateResult {
+  allow: boolean;
+  message?: string;
+}
+
+export type HarvestGate = (node: ResourceNodeData) => HarvestGateResult;
 
 interface LiveNode extends ResourceNodeData {
   sprite: Phaser.GameObjects.Container;
@@ -77,9 +90,14 @@ interface LiveSalvage extends SalvagePropData {
   collected: boolean;
 }
 
+interface LiveStation extends WorldStationData {
+  sprite: Phaser.GameObjects.Container;
+}
+
 const TILESET_KEY = 'veinforge-tiles';
-const NODE_RANGE = 46;
-const SALVAGE_RANGE = 40;
+const NODE_RANGE = 52;
+const SALVAGE_RANGE = 48;
+const STATION_RANGE = 56;
 
 function nodeColor(kind: ResourceKind, remaining: number, maxYield: number): number {
   if (remaining <= 0) return 0x555555;
@@ -115,9 +133,12 @@ export class WorldGenerator {
   private groundColliders?: Phaser.Physics.Arcade.StaticGroup;
   private nodes: LiveNode[] = [];
   private salvage: LiveSalvage[] = [];
+  private stations: LiveStation[] = [];
   private decorations: Phaser.GameObjects.GameObject[] = [];
   private sky?: Phaser.GameObjects.Rectangle;
   private generated = false;
+  private harvestGate?: HarvestGate;
+  private interactor = { x: 0, y: 0 };
 
   constructor(
     private scene: Phaser.Scene,
@@ -137,6 +158,8 @@ export class WorldGenerator {
     this.drawDecorations();
     this.drawNodes();
     this.drawSalvage();
+    this.drawStations();
+    this.setInteractor(this.data.spawn.x, this.data.spawn.y);
     this.generated = true;
     return this.getWorldData();
   }
@@ -237,33 +260,83 @@ export class WorldGenerator {
     return best ? this.publicSalvage(best) : undefined;
   }
 
+  getNearestStation(x: number, y: number, maxDistance = STATION_RANGE): WorldStationData | undefined {
+    let best: LiveStation | undefined;
+    let bestDist = maxDistance;
+    for (const station of this.stations) {
+      const dist = Phaser.Math.Distance.Between(x, y, station.x, station.y);
+      if (dist <= bestDist) {
+        best = station;
+        bestDist = dist;
+      }
+    }
+    return best ? { id: best.id, x: best.x, y: best.y } : undefined;
+  }
+
+  setInteractor(x: number, y: number): void {
+    this.interactor = { x, y };
+  }
+
+  getStations(): WorldStationData[] {
+    return this.stations.map((station) => ({ id: station.id, x: station.x, y: station.y }));
+  }
+
+  placeStation(id: string, x?: number, y?: number): WorldStationData | undefined {
+    if (this.stations.some((station) => station.id === id)) {
+      return this.stations.find((station) => station.id === id);
+    }
+    const spawn = this.getSpawnPoint();
+    const offset = id === 'furnace' ? 36 : id === 'forge' ? -36 : 0;
+    const station = this.makeStation(id, x ?? spawn.x + offset, y ?? spawn.y + 48);
+    this.stations.push(station);
+    return { id: station.id, x: station.x, y: station.y };
+  }
+
+  inRange(x: number, y: number, targetX: number, targetY: number, range: number): boolean {
+    return Phaser.Math.Distance.Between(x, y, targetX, targetY) <= range;
+  }
+
   getNearbyInteractable(x: number, y: number): NearbyInteractable | undefined {
     const node = this.getNearestNode(x, y);
     const prop = this.getNearestSalvage(x, y);
-    const nodeDist = node ? Phaser.Math.Distance.Between(x, y, node.x, node.y) : Number.POSITIVE_INFINITY;
-    const propDist = prop ? Phaser.Math.Distance.Between(x, y, prop.x, prop.y) : Number.POSITIVE_INFINITY;
-    if (!node && !prop) return undefined;
-    if (node && nodeDist <= propDist) {
-      return {
+    const station = this.getNearestStation(x, y);
+    const candidates: NearbyInteractable[] = [];
+    if (node) {
+      candidates.push({
         type: 'node',
         id: node.id,
         x: node.x,
         y: node.y,
-        distance: nodeDist,
+        distance: Phaser.Math.Distance.Between(x, y, node.x, node.y),
         label: `${node.kind} vein (${node.remaining}/${node.maxYield})`
-      };
+      });
     }
     if (prop) {
-      return {
+      candidates.push({
         type: 'salvage',
         id: prop.id,
         x: prop.x,
         y: prop.y,
-        distance: propDist,
+        distance: Phaser.Math.Distance.Between(x, y, prop.x, prop.y),
         label: salvageLabel(prop.kind)
-      };
+      });
     }
-    return undefined;
+    if (station) {
+      candidates.push({
+        type: 'station',
+        id: station.id,
+        x: station.x,
+        y: station.y,
+        distance: Phaser.Math.Distance.Between(x, y, station.x, station.y),
+        label: `${station.id.replace(/_/g, ' ')} station`
+      });
+    }
+    candidates.sort((a, b) => a.distance - b.distance);
+    return candidates[0];
+  }
+
+  setHarvestGate(gate?: HarvestGate): void {
+    this.harvestGate = gate;
   }
 
   harvestNode(id: string, amount = 1): HarvestResult {
@@ -281,6 +354,31 @@ export class WorldGenerator {
         depleted: true,
         message: `${node.kind} vein is depleted.`
       };
+    }
+    if (!this.inRange(this.interactor.x, this.interactor.y, node.x, node.y, NODE_RANGE)) {
+      return {
+        ok: false,
+        nodeId: id,
+        kind: node.kind,
+        amount: 0,
+        remaining: node.remaining,
+        depleted: false,
+        message: 'Move closer to the vein. The face is out of reach on this ground.'
+      };
+    }
+    if (this.harvestGate) {
+      const verdict = this.harvestGate(this.publicNode(node));
+      if (!verdict.allow) {
+        return {
+          ok: false,
+          nodeId: id,
+          kind: node.kind,
+          amount: 0,
+          remaining: node.remaining,
+          depleted: false,
+          message: verdict.message ?? `The ${node.kind} vein will not yield.`
+        };
+      }
     }
     const taken = Math.max(1, Math.min(amount, node.remaining));
     node.remaining -= taken;
@@ -305,6 +403,9 @@ export class WorldGenerator {
     if (!prop || prop.collected) {
       return { ok: false, propId: id, yields: {}, message: 'Nothing left to salvage.' };
     }
+    if (!this.inRange(this.interactor.x, this.interactor.y, prop.x, prop.y, SALVAGE_RANGE)) {
+      return { ok: false, propId: id, yields: {}, message: 'Move closer to the salvage. It is out of reach.' };
+    }
     prop.collected = true;
     prop.sprite.setVisible(false);
     prop.sprite.iterate((child: Phaser.GameObjects.GameObject) => {
@@ -326,12 +427,21 @@ export class WorldGenerator {
     const nearby = this.getNearbyInteractable(x, y);
     if (!nearby) return undefined;
     if (nearby.type === 'node') return this.harvestNode(nearby.id, 1);
+    if (nearby.type === 'station') {
+      return {
+        ok: true,
+        propId: nearby.id,
+        kind: undefined,
+        yields: {},
+        message: `Working the ${nearby.id.replace(/_/g, ' ')}.`
+      };
+    }
     return this.salvageProp(nearby.id);
   }
 
   isSolidAt(worldX: number, worldY: number): boolean {
     const tile = this.getTileAt(worldX, worldY);
-    return isSolidTile(tile);
+    return isBlockingTile(tile);
   }
 
   getTileAt(worldX: number, worldY: number): number {
@@ -420,14 +530,14 @@ export class WorldGenerator {
 
   private buildPlayerTexture(): void {
     const g = this.scene.make.graphics({ x: 0, y: 0 }, false);
-    g.fillStyle(0x2d6cdf, 1);
-    g.fillRoundedRect(2, 6, 20, 24, 4);
-    g.fillStyle(0xf2d2a2, 1);
-    g.fillCircle(12, 8, 6);
+    g.fillStyle(0x3a332c, 1);
+    g.fillCircle(12, 12, 10);
+    g.fillStyle(0xd0893a, 1);
+    g.fillCircle(12, 12, 7);
     g.fillStyle(0x1b1f24, 1);
-    g.fillRect(8, 7, 2, 2);
-    g.fillRect(14, 7, 2, 2);
-    g.generateTexture('player', 24, 32);
+    g.fillRect(8, 10, 2, 2);
+    g.fillRect(14, 10, 2, 2);
+    g.generateTexture('player', 24, 24);
     g.destroy();
   }
 
@@ -437,7 +547,7 @@ export class WorldGenerator {
       this.data.height / 2,
       this.data.width,
       this.data.height,
-      0x87b7d9
+      0x2a3324
     );
     this.sky.setDepth(-2);
   }
@@ -469,37 +579,37 @@ export class WorldGenerator {
 
   private buildGroundColliders(): void {
     this.groundColliders = this.scene.physics.add.staticGroup();
-    let col = 0;
-    while (col < this.data.cols) {
-      const surface = this.data.surfaceRows[col] ?? this.data.rows - 2;
-      let end = col;
-      while (end + 1 < this.data.cols && (this.data.surfaceRows[end + 1] ?? -1) === surface) {
-        end++;
+    for (let row = 0; row < this.data.rows; row++) {
+      let col = 0;
+      while (col < this.data.cols) {
+        if (!isBlockingTile(this.data.tiles[row]![col]!)) {
+          col++;
+          continue;
+        }
+        let end = col;
+        while (end + 1 < this.data.cols && isBlockingTile(this.data.tiles[row]![end + 1]!)) end++;
+        const width = (end - col + 1) * this.data.tileSize;
+        const x = col * this.data.tileSize + width / 2;
+        const y = row * this.data.tileSize + this.data.tileSize / 2;
+        const body = this.scene.add.rectangle(x, y, width, this.data.tileSize, 0x000000, 0);
+        this.scene.physics.add.existing(body, true);
+        this.groundColliders.add(body);
+        col = end + 1;
       }
-      const width = (end - col + 1) * this.data.tileSize;
-      const top = surface * this.data.tileSize;
-      const height = Math.max(this.data.tileSize, this.data.height - top);
-      const x = col * this.data.tileSize + width / 2;
-      const y = top + height / 2;
-      const body = this.scene.add.rectangle(x, y, width, height, 0x000000, 0);
-      this.scene.physics.add.existing(body, true);
-      this.groundColliders.add(body);
-      col = end + 1;
     }
   }
 
   private drawDecorations(): void {
     for (const deco of this.data.decorations) {
       if (deco.kind === 'tree') {
-        const trunk = this.scene.add.rectangle(deco.x, deco.y - 10, 4, 16, 0x5a3a1a).setDepth(1);
-        const crown = this.scene.add.circle(deco.x, deco.y - 22, 10, 0x2f7d32).setDepth(1);
-        this.decorations.push(trunk, crown);
+        this.decorations.push(this.scene.add.circle(deco.x, deco.y, 9, 0x2f7d32).setDepth(1));
+        this.decorations.push(this.scene.add.circle(deco.x, deco.y, 3, 0x5a3a1a).setDepth(2));
       } else if (deco.kind === 'bush') {
-        this.decorations.push(this.scene.add.ellipse(deco.x, deco.y - 5, 14, 8, 0x3d7a34).setDepth(1));
+        this.decorations.push(this.scene.add.circle(deco.x, deco.y, 6, 0x3d7a34).setDepth(1));
       } else if (deco.kind === 'reed') {
-        this.decorations.push(this.scene.add.rectangle(deco.x, deco.y - 10, 2, 16, 0x6b8f3a).setDepth(1));
+        this.decorations.push(this.scene.add.circle(deco.x, deco.y, 4, 0x6b8f3a).setDepth(1));
       } else {
-        this.decorations.push(this.scene.add.ellipse(deco.x, deco.y - 4, 12, 7, 0x7a8086).setDepth(1));
+        this.decorations.push(this.scene.add.circle(deco.x, deco.y, 5, 0x7a8086).setDepth(1));
       }
     }
   }
@@ -544,6 +654,30 @@ export class WorldGenerator {
     });
   }
 
+  private drawStations(): void {
+    this.stations = [];
+    const spawn = this.getSpawnPoint();
+    this.placeStation('workbench', spawn.x - 28, spawn.y + 28);
+    this.placeStation('campfire', spawn.x + 28, spawn.y + 28);
+    this.placeStation('hands', spawn.x, spawn.y - 28);
+  }
+
+  private makeStation(id: string, x: number, y: number): LiveStation {
+    const color = id === 'campfire' ? 0xc45c26 : id === 'furnace' ? 0x8a4b2a : id === 'forge' ? 0xd0893a : 0x6d6256;
+    const body = this.scene.add.rectangle(0, 0, 18, 18, color).setStrokeStyle(2, 0x1b1612);
+    const label = this.scene.add.text(0, 12, id.slice(0, 2).toUpperCase(), {
+      fontSize: '9px',
+      color: '#e6dcc8',
+      fontFamily: 'monospace'
+    }).setOrigin(0.5, 0);
+    const sprite = this.scene.add.container(x, y, [body, label]).setDepth(4);
+    body.setInteractive({ useHandCursor: true });
+    body.on('pointerdown', () => {
+      this.scene.events.emit('world-station', { id, x, y });
+    });
+    return { id, x, y, sprite };
+  }
+
   private refreshNodeVisual(node: LiveNode): void {
     node.body.setFillStyle(nodeColor(node.kind, node.remaining, node.maxYield));
     const scale = node.remaining <= 0 ? 0.55 : 0.7 + 0.3 * (node.remaining / node.maxYield);
@@ -570,6 +704,8 @@ export class WorldGenerator {
     this.nodes = [];
     for (const prop of this.salvage) prop.sprite.destroy();
     this.salvage = [];
+    for (const station of this.stations) station.sprite.destroy();
+    this.stations = [];
   }
 }
 
