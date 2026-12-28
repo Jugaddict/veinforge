@@ -3,7 +3,7 @@ import {
   FactorySimulator,
   UndergroundRole,
 } from './Factory';
-import { TILE_SIZE, TileId, type WorldData } from './worldData';
+import { TILE_SIZE, isBlockedTile, type WorldData } from './worldData';
 import { Layer } from './Factory';
 
 const SAMPLE_WIDTH = 16;
@@ -45,7 +45,7 @@ export function validateGridPlacement(
 
 function isOpenTile(data: WorldData, x: number, y: number): boolean {
   if (x < 0 || y < 0 || x >= data.cols || y >= data.rows) return false;
-  return data.tiles[y]![x] === TileId.Air;
+  return !isBlockedTile(data.tiles[y]![x]!);
 }
 
 function padIsOpen(data: WorldData, originX: number, originY: number, width: number, height: number): boolean {

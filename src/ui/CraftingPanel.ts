@@ -15,7 +15,7 @@ export class CraftingPanel {
     private crafting: CraftingHook
   ) {
     this.status = this.scene.add
-      .text(10, 40, 'Craft: waiting', { color: '#fff', wordWrap: { width: 330 } })
+      .text(10, 40, 'Craft: waiting', { color: '#d8cbb0', wordWrap: { width: 330 } })
       .setScrollFactor(0)
       .setDepth(20);
   }
@@ -29,7 +29,7 @@ export class CraftingPanel {
   addActions(actions: CraftAction[], startY = 128): void {
     actions.forEach((action, index) => {
       const button = this.scene.add
-        .text(10, startY + index * 22, action.label, { color: '#ffdf7e', backgroundColor: '#222' })
+        .text(10, startY + index * 22, action.label, { color: '#e0b15a', backgroundColor: '#2a241c' })
         .setInteractive({ useHandCursor: true })
         .setScrollFactor(0)
         .setDepth(20);
@@ -39,6 +39,6 @@ export class CraftingPanel {
 
   render(result: CraftResult): void {
     this.status.setText(`Craft: ${result.message}`);
-    this.status.setColor(result.success ? '#0f0' : '#f00');
+    this.status.setColor(result.success ? '#8fbf6a' : '#d07050');
   }
 }
