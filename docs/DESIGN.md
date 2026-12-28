@@ -12,14 +12,16 @@ Veinforge
 
 ## Core loop
 Mine copper → smelt → alloy with tin under heat → bronze tool.  
-Guided path in first 30 min; optional pure sandbox.
+Guided path in first 30 min; optional pure sandbox.  
+The player bag tracks ores, metals, fuel, and owned tools. Crafts consume inputs only on success. Station heat comes from wood, charcoal, or coal, capped by the selected hearth. Mining checks the equipped tool against vein Mohs hardness.
 
 ## Movement model
-Grounded with momentum, climbing, responsive physics.
+Free-roam top-down / isometric plane with Rust-like momentum, acceleration, and drag. No platformer gravity or jump-as-primary locomotion. Climbing and surface interaction remain available.
 
 ## Crafting rules
 Core alloys and smelting strict (copper + tin → bronze under heat; tool hardness checks; failures explain in game language). Other recipes simplified.  
-Material properties drive valid combinations.
+Material properties drive valid combinations.  
+Shop-floor feedback stays industrial and grounded: heat soak in °C, Mohs hardness, firebox fuel, edge chatter on harder ore, and unbonded melt when a charge will not take.
 
 ## Scale targets
 2–10 players, modern desktop browser / mid-range PC, 5k+ entity factory target.

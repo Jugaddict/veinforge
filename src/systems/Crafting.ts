@@ -37,13 +37,13 @@ export class CraftingEngine {
       if (heat > 1000) {
         return {
           success: true,
-          message: 'Copper and tin alloyed into bronze under heat.',
+          message: 'Heat soak held. Copper and tin bonded into bronze.',
           output: 'bronze',
           outputs: [{ id: 'bronze', quantity: 1 }],
           processId: 'alloy_bronze'
         };
       }
-      return this.fail('Copper and tin need heat to alloy. Place them in a furnace.');
+      return this.fail('Under-fueled firebox. Copper and tin need furnace heat soak before they will alloy.');
     }
 
     return this.attempt({
@@ -103,12 +103,12 @@ export class CraftingEngine {
   attempt(request: CraftRequest): CraftResult {
     const inputs = this.normalizeInputs(request.inputs);
     if (inputs.length === 0) {
-      return this.fail('Your hands are empty. There is nothing here to craft.');
+      return this.fail('The hopper is empty. There is nothing here to charge.');
     }
 
     const unknown = inputs.find((input) => !getMaterial(input.id));
     if (unknown) {
-      return this.fail(`You turn the ${unknown.id.replace(/_/g, ' ')} over in your hands, but it is not workable material.`);
+      return this.fail(`You turn the ${unknown.id.replace(/_/g, ' ')} over on the bench, but it is not workable stock.`);
     }
 
     const process = this.resolveProcess(request, inputs);
@@ -181,7 +181,13 @@ export class CraftingEngine {
     });
     if (exact.length === 1) return exact[0];
     if (exact.length > 1) {
-      return exact.find((process) => process.strict) ?? exact[0];
+      const tools = this.resolveTools(request);
+      const toolReady = exact.filter((process) =>
+        process.requiredTools.every((requirement) => tools.some((tool) => tool.category === requirement.category))
+      );
+      if (toolReady.length > 0) {
+        return toolReady.find((process) => process.strict) ?? toolReady[0];
+      }
     }
 
     const partial = processes
@@ -226,7 +232,7 @@ export class CraftingEngine {
   private checkHeat(process: ProcessDefinition, request: CraftRequest): CraftResult | undefined {
     const station = request.station ? getStation(request.station) : undefined;
     if (request.station && !station) {
-      return this.fail('That workstation is not ready for this craft.');
+      return this.fail('That station is cold iron. The shop floor is not ready.');
     }
 
     if (process.stations.length > 0 && request.station && station && !process.stations.includes(station.id)) {
@@ -244,7 +250,7 @@ export class CraftingEngine {
     }
 
     if (station && claimedHeat !== undefined && claimedHeat > station.maxHeat) {
-      return this.fail(`The ${station.name} cannot hold that much heat. The fire tops out before the work is ready.`);
+      return this.fail(`The ${station.name} firebox tops out before that heat soak. The work is not ready.`);
     }
 
     if (station && station.maxHeat < process.minHeat) {
@@ -316,7 +322,7 @@ export class CraftingEngine {
     if (tooSoft) {
       const workpiece = process.inputs[0]?.material ?? 'workpiece';
       return this.fail(
-        `Your ${worker.name} glances off the ${materialName(workpiece)}. The ${materialName(workpiece)} is harder than the tool in your hand.`
+        `Edge chatter: your ${worker.name} (Mohs ${worker.hardness}) glances off the ${materialName(workpiece)}. Need Mohs ${needed} to bite. The ${materialName(workpiece)} is harder than the tool.`
       );
     }
     return undefined;
@@ -325,26 +331,26 @@ export class CraftingEngine {
   private describeMismatch(inputs: CountedInput[]): string {
     const names = inputs.map((input) => materialName(input.id));
     if (names.length === 1) {
-      return `${capitalize(names[0])} alone will not become a useful craft. The recipe is incomplete.`;
+      return `${capitalize(names[0])} alone stays an unbonded melt. The charge is incomplete.`;
     }
-    return `${joinNames(names)} will not join into a useful material under these conditions.`;
+    return `${joinNames(names)} will not join. The mix stays an unbonded melt under these conditions.`;
   }
 
   private missingMessage(process: ProcessDefinition, missing: string[]): string {
     const missingNames = missing.map((id) => materialName(id));
     if (process.id === 'alloy_bronze') {
-      return `${capitalize(missingNames[0])} is missing. Copper and tin must both be in the crucible to make bronze.`;
+      return `${capitalize(missingNames[0])} is missing. Copper and tin must both sit in the crucible or the melt stays unbonded.`;
     }
     if (process.id === 'alloy_steel') {
-      return `${capitalize(missingNames[0])} is missing. Iron needs carbon in a hot forge before it can become steel.`;
+      return `${capitalize(missingNames[0])} is missing. Iron needs carbon and a 1250C forge heat soak before it can become steel.`;
     }
-    return `${capitalize(joinNames(missingNames))} ${missingNames.length === 1 ? 'is' : 'are'} missing. The ${process.name} cannot finish without every ingredient.`;
+    return `${capitalize(joinNames(missingNames))} ${missingNames.length === 1 ? 'is' : 'are'} missing. The ${process.name} cannot finish without every charge.`;
   }
 
   private incompatibleMessage(process: ProcessDefinition, extras: string[], inputs: CountedInput[]): string {
     const extraNames = extras.map((id) => materialName(id));
     if (process.kind === 'alloy') {
-      return `${capitalize(joinNames(inputs.map((input) => materialName(input.id))))} refuse to become one metal. ${capitalize(joinNames(extraNames))} ${extraNames.length === 1 ? 'does' : 'do'} not belong in this alloy.`;
+      return `${capitalize(joinNames(inputs.map((input) => materialName(input.id))))} refuse to become one metal. ${capitalize(joinNames(extraNames))} ${extraNames.length === 1 ? 'does' : 'do'} not belong in this alloy. The crucible holds an unbonded melt and slag.`;
     }
     return `${capitalize(joinNames(extraNames))} ${extraNames.length === 1 ? 'does' : 'do'} not belong in this ${process.name}.`;
   }
@@ -383,45 +389,45 @@ export class CraftingEngine {
 
   private missingHeatMessage(process: ProcessDefinition): string {
     if (process.id === 'alloy_bronze') {
-      return 'Copper and tin sit cold and stubborn. They need furnace heat before they will alloy into bronze.';
+      return 'Under-fueled firebox. Copper and tin sit cold in an unbonded melt. They need 1000C furnace heat soak.';
     }
     if (process.id === 'alloy_steel') {
-      return 'Iron and carbon lie cold. Steel only forms when the forge is roaring hot.';
+      return 'Under-fueled firebox. Iron and carbon lie cold. Steel needs 1250C forge heat soak.';
     }
     if (process.kind === 'smelt') {
-      return `The ${materialName(process.inputs[0].material)} stays locked in stone. It needs heat to run free.`;
+      return `The ${materialName(process.inputs[0].material)} stays locked in stone. The firebox needs heat soak to ${process.minHeat}C.`;
     }
     return `This work needs heat. The ${process.name} will not happen over a cold bench.`;
   }
 
   private lowHeatMessage(process: ProcessDefinition): string {
     if (process.id === 'alloy_bronze') {
-      return 'The fire is too cool. Copper and tin will not marry until the copper runs like water.';
+      return 'Heat soak too low. The fire is too cool. Copper and tin stay an unbonded melt until the charge reaches 1000C.';
     }
     if (process.id === 'alloy_steel') {
-      return 'The heat is too low. Iron and carbon need a fierce forge before they become steel.';
+      return 'Heat soak too low. Iron and carbon need 1250C forge heat before they become steel.';
     }
     if (process.id === 'alloy_brass') {
-      return 'The fire is too cool for brass. Copper and zinc need a furnace glow before they mix.';
+      return 'The fire is too cool for brass. Copper and zinc need 950C furnace heat soak before they mix.';
     }
     if (process.id === 'alloy_pewter') {
-      return 'The fire is too cool. Tin and lead need a steady melt before they become pewter.';
+      return 'The fire is too cool. Tin and lead need 250C heat soak before they become pewter.';
     }
-    return `The fire is too cool for ${process.name}. Raise the heat and try again.`;
+    return `The fire is too cool for ${process.name}. Raise heat soak to ${process.minHeat}C and try again.`;
   }
 
   private stationTooCoolMessage(process: ProcessDefinition, stationName: string): string {
     if (process.id === 'alloy_steel') {
-      return `A ${stationName} cannot wake steel. Iron and carbon need a forge.`;
+      return `A ${stationName} cannot wake steel. Iron and carbon need a forge and 1250C heat soak.`;
     }
-    return `A ${stationName} cannot reach the heat this ${process.name} needs.`;
+    return `A ${stationName} cannot reach the ${process.minHeat}C heat soak this ${process.name} needs.`;
   }
 
   private wrongStationMessage(process: ProcessDefinition, stationName: string): string {
     if (process.id === 'alloy_steel') {
       return `A ${stationName} is the wrong hearth for steel. Work iron and carbon at a forge.`;
     }
-    return `A ${stationName} is the wrong place for ${process.name}.`;
+    return `A ${stationName} is the wrong station for ${process.name}.`;
   }
 
   private missingToolsMessage(process: ProcessDefinition): string {
@@ -443,7 +449,7 @@ export class CraftingEngine {
       return 'There is no crucible to hold the melt. The metal has nowhere to alloy.';
     }
     if (requirement.category === 'pickaxe') {
-      return 'You need a pickaxe for this stone. Other tools only scrape the surface.';
+      return 'You need a pickaxe for this stone. Other tools only scrape the face and chatter off the ore.';
     }
     if (requirement.category === 'hammer') {
       return 'You need a hammer to forge this metal. The billet will not move without a proper strike.';
@@ -462,31 +468,31 @@ export class CraftingEngine {
       return `Your ${tool.name} cannot stand this heat. The tongs soften and fail before the metal is ready.`;
     }
     if (process.kind === 'mine') {
-      return `Your ${tool.name} is too soft for this stone. The pick skids and chips instead of biting.`;
+      return `Edge chatter: your ${tool.name} is too soft for this stone. The pick glances and chips instead of biting.`;
     }
     return `Your ${tool.name} is too soft for this work. It bends and skids instead of biting the metal.`;
   }
 
   private successMessage(process: ProcessDefinition): string {
     if (process.id === 'alloy_bronze') {
-      return 'Copper and tin alloyed into bronze under heat.';
+      return 'Heat soak held. Copper and tin bonded into bronze.';
     }
     if (process.id === 'alloy_steel') {
-      return 'Iron and carbon alloyed into steel in the forge heat.';
+      return 'Forge heat soak held. Iron and carbon bonded into steel.';
     }
     if (process.id === 'alloy_brass') {
-      return 'Copper and zinc alloyed into brass under heat.';
+      return 'Heat soak held. Copper and zinc bonded into brass.';
     }
     if (process.id === 'alloy_pewter') {
-      return 'Tin and lead alloyed into pewter over the fire.';
+      return 'Heat soak held. Tin and lead bonded into pewter.';
     }
     const outputName = process.outputs[0]?.item.replace(/_/g, ' ') ?? process.name;
-    return `The ${process.name} succeeds. You now have ${outputName}.`;
+    return `${process.name} finished. Output: ${outputName}.`;
   }
 
   private fail(message: string): CraftResult {
     const safe = TECH_JARGON.test(message)
-      ? 'The work fails, and the materials refuse to cooperate.'
+      ? 'The work fails. The charge stays in the hopper and the melt will not take.'
       : message;
     return { success: false, message: safe };
   }

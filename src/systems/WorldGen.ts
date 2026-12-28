@@ -834,8 +834,8 @@ export class WorldGenerator {
         strokeThickness: 3
       }).setOrigin(0.5, 0).setDepth(3);
       sprite.setInteractive({ useHandCursor: true });
-      sprite.on('pointerdown', () => {
-        this.scene.events.emit('world-harvest', this.harvestNode(node.id, 1, this.equippedTool));
+      sprite.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+        this.scene.events.emit('world-node-down', { nodeId: node.id, pointer });
       });
       const live = { ...node, sprite, label };
       const entityId = this.entities.nodeIndexById.get(node.id);
@@ -850,8 +850,8 @@ export class WorldGenerator {
     this.data.salvage.forEach((prop) => {
       const sprite = this.scene.add.sprite(prop.x, prop.y, ATLAS_KEY, `salvage-${prop.kind}`).setDepth(3);
       sprite.setInteractive({ useHandCursor: true });
-      sprite.on('pointerdown', () => {
-        this.scene.events.emit('world-salvage', this.salvageProp(prop.id));
+      sprite.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+        this.scene.events.emit('world-salvage-down', { propId: prop.id, pointer });
       });
       const live = { ...prop, sprite, collected: false };
       const entityId = this.entities.salvageIndexById.get(prop.id);

@@ -14,7 +14,13 @@ import { FactoryRenderer } from '../systems/FactoryRenderer';
 import { placeSampleFactory } from '../systems/FactoryLayout';
 import { TILE_SIZE } from '../systems/worldData';
 import { CraftingPanel } from '../ui/CraftingPanel';
-import { useCrafting } from '../ui/useCrafting';
+import { InventoryPanel } from '../ui/InventoryPanel';
+import { ObjectiveHud } from '../ui/ObjectiveHud';
+import { useCrafting, type CraftingHook } from '../ui/useCrafting';
+import { Inventory } from '../systems/Inventory';
+import { FirstSession } from '../systems/FirstSession';
+import { ClaimStations, isPlaceableStation } from '../systems/StationPlacement';
+import { Workshop } from '../systems/Workshop';
 import { BRONZE_PICKAXE_ID, STARTER_PICKAXE_ID } from '../data/veins';
 import { materialName } from '../data/materials';
 import { getTool } from '../data/tools';
@@ -24,29 +30,37 @@ interface GameSceneData {
 }
 
 const STARTER_TOOLS = [STARTER_PICKAXE_ID, 'copper_tongs', 'clay_crucible', 'clay_mold'];
-const SMELT_TOOLS = ['copper_tongs', 'clay_crucible'];
 
 export class GameScene extends Phaser.Scene {
   private movement?: MovementController;
   private crafting = new CraftingEngine();
-  private craftingHook = useCrafting(this.crafting);
+  private workshop = Workshop.starter();
+  private craftingHook: CraftingHook = useCrafting(this.crafting);
   private craftingPanel?: CraftingPanel;
+  private firstSession = new FirstSession();
+  private claimStations = new ClaimStations();
+  private stationSprites: Phaser.GameObjects.Rectangle[] = [];
+  private objectiveHud?: ObjectiveHud;
   private world?: WorldGenerator;
   private factory = new FactorySimulator();
   private factoryRenderer?: FactoryRenderer;
   private smelterId = -1;
-  private inventory: Record<string, number> = {};
+  private inventory = Inventory.starter();
+  private inventoryPanel?: InventoryPanel;
   private tools: string[] = [];
+  private uiConsumedPointer = false;
+  private holdingMine = false;
+  private holdNodeId?: string;
+  private lastMineTick = 0;
+  private inventoryKey?: Phaser.Input.Keyboard.Key;
+  private tabKey?: Phaser.Input.Keyboard.Key;
   private equippedPickaxe = STARTER_PICKAXE_ID;
   private hudSeed?: Phaser.GameObjects.Text;
   private hudInventory?: Phaser.GameObjects.Text;
   private hudPrompt?: Phaser.GameObjects.Text;
   private hudStatus?: Phaser.GameObjects.Text;
   private hudFactory?: Phaser.GameObjects.Text;
-  private hudObjective?: Phaser.GameObjects.Text;
   private movementHud?: Phaser.GameObjects.Text;
-  private salvagedWreck = false;
-  private minedStarterOre = false;
   private interactKey?: Phaser.Input.Keyboard.Key;
   private interactSpaceKey?: Phaser.Input.Keyboard.Key;
   private regenKey?: Phaser.Input.Keyboard.Key;
@@ -55,6 +69,7 @@ export class GameScene extends Phaser.Scene {
   private feedTinKey?: Phaser.Input.Keyboard.Key;
   private feedWoodKey?: Phaser.Input.Keyboard.Key;
   private takeOutputKey?: Phaser.Input.Keyboard.Key;
+  private hotbarKeys: Phaser.Input.Keyboard.Key[] = [];
   private lookAheadX = 0;
   private lookAheadY = 0;
   private lastHudMode = '';
@@ -76,14 +91,23 @@ export class GameScene extends Phaser.Scene {
   create(data: GameSceneData = {}) {
     this.events.off('world-harvest');
     this.events.off('world-salvage');
+    this.events.off('world-node-down');
+    this.events.off('world-salvage-down');
     this.factory = new FactorySimulator();
     this.factoryRenderer?.destroy();
     this.factoryRenderer = undefined;
-    this.inventory = {};
+    this.inventoryPanel?.destroy();
+    this.inventory = Inventory.starter();
+    this.workshop = Workshop.starter();
+    this.craftingHook = useCrafting(this.crafting, this.inventory, this.workshop);
+    this.firstSession.reset();
+    this.claimStations.reset();
+    this.clearStationSprites();
+    this.uiConsumedPointer = false;
+    this.holdingMine = false;
+    this.holdNodeId = undefined;
     this.tools = [...STARTER_TOOLS];
-    this.equippedPickaxe = STARTER_PICKAXE_ID;
-    this.salvagedWreck = false;
-    this.minedStarterOre = false;
+    this.equippedPickaxe = this.inventory.miningToolId() ?? STARTER_PICKAXE_ID;
 
     const seed = data.seed ?? resolveSeedFromUrl(42);
     writeSeedToUrl(seed);
@@ -101,8 +125,8 @@ export class GameScene extends Phaser.Scene {
     this.cameras.main.setRoundPixels(true);
     this.cameras.main.setBackgroundColor(0x6d7c82);
 
-    this.add.rectangle(175, 128, 350, 256, 0x1a1612, 0.82).setStrokeStyle(1, 0x6a4a32, 0.9).setScrollFactor(0).setDepth(19);
-    this.add.rectangle(610, 92, 370, 168, 0x1a1612, 0.82).setStrokeStyle(1, 0x6a4a32, 0.9).setScrollFactor(0).setDepth(19);
+    this.add.rectangle(175, 140, 350, 280, 0x1a1612, 0.94).setStrokeStyle(1, 0x6a4a32, 0.9).setScrollFactor(0).setDepth(19);
+    this.add.rectangle(610, 106, 370, 196, 0x1a1612, 0.94).setStrokeStyle(1, 0x6a4a32, 0.9).setScrollFactor(0).setDepth(19);
     this.add.text(10, 10, 'WASD/Arrows free-roam · Shift sprint · Ctrl/C sneak · E/Space mine/salvage', {
       color: '#d8cbb0',
       fontSize: '12px',
@@ -111,55 +135,25 @@ export class GameScene extends Phaser.Scene {
     }).setScrollFactor(0).setDepth(20);
 
     this.craftingPanel = new CraftingPanel(this, this.craftingHook);
-    this.craftingPanel.addActions([
-      {
-        label: 'Smelt copper ore from pack',
-        request: {
-          inputs: [{ id: 'copper_ore', quantity: 1 }],
-          heat: 1100,
-          station: 'furnace',
-          tools: SMELT_TOOLS,
-          processId: 'smelt_copper'
-        }
-      },
-      {
-        label: 'Smelt tin ore from pack',
-        request: {
-          inputs: [{ id: 'tin_ore', quantity: 1 }],
-          heat: 400,
-          station: 'campfire',
-          tools: SMELT_TOOLS,
-          processId: 'smelt_tin'
-        }
-      },
-      {
-        label: 'Alloy bronze from pack (9 copper + 1 tin)',
-        request: {
-          inputs: [
-            { id: 'copper', quantity: 9 },
-            { id: 'tin', quantity: 1 }
-          ],
-          heat: 1100,
-          station: 'furnace',
-          tools: SMELT_TOOLS,
-          processId: 'alloy_bronze'
-        }
-      },
-      {
-        label: 'Cast bronze pickaxe from pack',
-        request: {
-          inputs: [{ id: 'bronze', quantity: 1 }],
-          heat: 980,
-          station: 'furnace',
-          tools: ['copper_tongs', 'clay_mold'],
-          processId: 'cast_bronze_pickaxe'
-        }
-      }
+    this.inventoryPanel = new InventoryPanel(this, this.inventory, () => {
+      this.syncHeldTool();
+      this.refreshWorldHud(this.world?.getSeedLabel() ?? '');
+    });
+    this.objectiveHud?.destroy();
+    this.objectiveHud = new ObjectiveHud(this);
+    this.craftingPanel.addProcessActions([
+      { label: 'Select workbench', run: () => this.craftingHook.selectStation('workbench') },
+      { label: 'Select furnace', run: () => this.craftingHook.selectStation('furnace') },
+      { label: 'Feed charcoal to firebox', run: () => this.craftingHook.addFuel('charcoal') },
+      { label: 'Build furnace kit (8 stone + 4 clay)', run: () => this.craftProcess('build_furnace') },
+      { label: 'Smelt copper ore under heat', run: () => this.craftProcess('smelt_copper') },
+      { label: 'Alloy bronze under heat (9+1)', run: () => this.craftProcess('alloy_bronze') },
+      { label: 'Cast bronze pickaxe under heat', run: () => this.craftProcess('cast_bronze_pickaxe') }
     ], 118);
     const sample = placeSampleFactory(this.factory, worldData);
     this.factoryRenderer = new FactoryRenderer(this, this.factory, undefined, 'topdown');
     this.smelterId = this.factory.entityAt(sample.originX + 11, sample.row);
-    this.add.text(430, 128, '1 feed copper ore · 2 feed tin ore · 3 feed wood · T take smelter', {
+    this.add.text(430, 128, 'Q/R/F feed ore+wood · T take smelter', {
       color: '#d4a054',
       fontSize: '11px',
       wordWrap: { width: 350 }
@@ -183,20 +177,10 @@ export class GameScene extends Phaser.Scene {
     }).setScrollFactor(0).setDepth(20);
     this.hudFactory = this.add.text(430, 146, '', {
       color: '#c4b496',
-      fontSize: '11px',
+      fontSize: '10px',
       wordWrap: { width: 350 }
     }).setScrollFactor(0).setDepth(20);
-    this.hudObjective = this.add.text(10, 548, '', {
-      color: '#e0b15a',
-      fontSize: '12px',
-      fontFamily: 'monospace',
-      wordWrap: { width: 760 }
-    }).setScrollFactor(0).setDepth(20);
-    this.add.rectangle(400, 584, 784, 28, 0x1a1712, 0.82)
-      .setStrokeStyle(1, 0x8a5a2b, 0.9)
-      .setScrollFactor(0)
-      .setDepth(19);
-    this.movementHud = this.add.text(12, 576, '', {
+    this.movementHud = this.add.text(430, 176, '', {
       color: '#d2c2a4',
       fontSize: '12px',
       fontFamily: 'monospace'
@@ -209,18 +193,47 @@ export class GameScene extends Phaser.Scene {
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.teardownWorld());
     this.events.on('world-harvest', (harvest: HarvestResult) => this.applyHarvest(harvest));
     this.events.on('world-salvage', (salvage: SalvageResult) => this.applySalvage(salvage));
+    this.events.on('world-node-down', (payload: { nodeId: string; pointer: Phaser.Input.Pointer }) => {
+      this.onWorldNodeDown(payload.nodeId, payload.pointer);
+    });
+    this.events.on('world-salvage-down', (payload: { propId: string; pointer: Phaser.Input.Pointer }) => {
+      this.onWorldSalvageDown(payload.propId, payload.pointer);
+    });
+    this.input.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+      if (this.pointerOverUi(pointer)) {
+        this.uiConsumedPointer = true;
+        return;
+      }
+      this.tryPlaceHeldStation(pointer);
+    });
+    this.input.on('pointerup', () => this.clearPointerHold());
+    this.input.on('pointerupoutside', () => this.clearPointerHold());
 
     this.interactKey = this.input.keyboard?.addKey(Phaser.Input.Keyboard.KeyCodes.E);
     this.interactSpaceKey = this.input.keyboard?.addKey(Phaser.Input.Keyboard.KeyCodes.SPACE);
     this.regenKey = this.input.keyboard?.addKey(Phaser.Input.Keyboard.KeyCodes.N);
     this.seedPromptKey = this.input.keyboard?.addKey(Phaser.Input.Keyboard.KeyCodes.P);
-    this.feedCopperKey = this.input.keyboard?.addKey(Phaser.Input.Keyboard.KeyCodes.ONE);
-    this.feedTinKey = this.input.keyboard?.addKey(Phaser.Input.Keyboard.KeyCodes.TWO);
-    this.feedWoodKey = this.input.keyboard?.addKey(Phaser.Input.Keyboard.KeyCodes.THREE);
+    this.feedCopperKey = this.input.keyboard?.addKey(Phaser.Input.Keyboard.KeyCodes.Q);
+    this.feedTinKey = this.input.keyboard?.addKey(Phaser.Input.Keyboard.KeyCodes.R);
+    this.feedWoodKey = this.input.keyboard?.addKey(Phaser.Input.Keyboard.KeyCodes.F);
     this.takeOutputKey = this.input.keyboard?.addKey(Phaser.Input.Keyboard.KeyCodes.T);
-    this.input.keyboard?.addCapture('W,A,S,D,SPACE,E,N,P,T,ONE,TWO,THREE,UP,DOWN,LEFT,RIGHT');
+    this.hotbarKeys = [
+      Phaser.Input.Keyboard.KeyCodes.ONE,
+      Phaser.Input.Keyboard.KeyCodes.TWO,
+      Phaser.Input.Keyboard.KeyCodes.THREE,
+      Phaser.Input.Keyboard.KeyCodes.FOUR,
+      Phaser.Input.Keyboard.KeyCodes.FIVE,
+      Phaser.Input.Keyboard.KeyCodes.SIX,
+      Phaser.Input.Keyboard.KeyCodes.SEVEN,
+      Phaser.Input.Keyboard.KeyCodes.EIGHT
+    ].map((code) => this.input.keyboard!.addKey(code));
+    this.input.keyboard?.addCapture('W,A,S,D,SPACE,E,N,P,T,Q,R,F,ONE,TWO,THREE,FOUR,FIVE,SIX,SEVEN,EIGHT,UP,DOWN,LEFT,RIGHT');
+    this.inventoryKey = this.input.keyboard?.addKey(Phaser.Input.Keyboard.KeyCodes.I);
+    this.tabKey = this.input.keyboard?.addKey(Phaser.Input.Keyboard.KeyCodes.TAB);
+    this.input.keyboard?.addCapture('TAB,I');
     this.input.dragDistanceThreshold = 8;
     this.input.dragTimeThreshold = 150;
+    this.input.topOnly = true;
 
     this.installInventoryCrafting();
     this.refreshWorldHud(worldData.seedLabel);
@@ -238,6 +251,25 @@ export class GameScene extends Phaser.Scene {
     this.refreshFactoryHud();
     this.updateCameraLookAhead();
 
+    if (this.holdingMine && this.holdNodeId && this.world) {
+      if (_time - this.lastMineTick >= 280) {
+        this.lastMineTick = _time;
+        this.applyHarvest(this.world.harvestNode(this.holdNodeId, 1, this.miningToolId()));
+      }
+    }
+
+    if ((this.inventoryKey && Phaser.Input.Keyboard.JustDown(this.inventoryKey))
+      || (this.tabKey && Phaser.Input.Keyboard.JustDown(this.tabKey))) {
+      this.inventoryPanel?.toggleGrid();
+    }
+
+    this.hotbarKeys.forEach((key, index) => {
+      if (Phaser.Input.Keyboard.JustDown(key)) {
+        this.inventoryPanel?.selectHotbar(index);
+        this.syncHeldTool();
+      }
+    });
+
     const player = this.movement?.getPlayer();
     if (player && this.world) {
       const nearby = this.world.getNearbyInteractable(player.x, player.y);
@@ -252,9 +284,13 @@ export class GameScene extends Phaser.Scene {
       (this.interactKey && Phaser.Input.Keyboard.JustDown(this.interactKey)) ||
       (this.interactSpaceKey && Phaser.Input.Keyboard.JustDown(this.interactSpaceKey));
     if (interactPressed && player && this.world) {
-      const outcome = this.world.interactNearest(player.x, player.y, this.equippedPickaxe);
-      if (outcome && 'nodeId' in outcome) this.applyHarvest(outcome);
-      else if (outcome) this.applySalvage(outcome);
+      if (this.tryPlaceHeldStationAt(player.x, player.y)) {
+        // Station kit in hand takes priority over mine/salvage.
+      } else {
+        const outcome = this.world.interactNearest(player.x, player.y, this.miningToolId());
+        if (outcome && 'nodeId' in outcome) this.applyHarvest(outcome);
+        else if (outcome) this.applySalvage(outcome);
+      }
     }
 
     if (this.feedCopperKey && Phaser.Input.Keyboard.JustDown(this.feedCopperKey)) {
@@ -283,7 +319,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   getWorld() { return this.world; }
-  getInventory() { return { ...this.inventory }; }
+  getInventory() { return this.inventory.snapshot(); }
   getFactory() { return this.factory; }
   getCraftingPanel() { return this.craftingPanel; }
   getTools() { return this.tools.slice(); }
@@ -342,20 +378,36 @@ export class GameScene extends Phaser.Scene {
     this.smelterId = this.factory.entityAt(sample.originX + 11, sample.row);
     this.hudFactory?.setText(sample.message);
 
-    this.inventory = {};
+    this.inventoryPanel?.destroy();
+    this.inventory = Inventory.starter();
+    this.workshop = Workshop.starter();
+    this.craftingHook = useCrafting(this.crafting, this.inventory, this.workshop);
+    if (this.craftingPanel) {
+      this.craftingPanel.setHook(this.craftingHook);
+      this.installInventoryCrafting();
+    }
+    this.firstSession.reset();
+    this.claimStations.reset();
+    this.clearStationSprites();
+    this.inventoryPanel = new InventoryPanel(this, this.inventory, () => {
+      this.syncHeldTool();
+      this.refreshWorldHud(this.world?.getSeedLabel() ?? '');
+    });
     this.tools = [...STARTER_TOOLS];
-    this.equippedPickaxe = STARTER_PICKAXE_ID;
-    this.world.setEquippedTool(this.equippedPickaxe);
+    this.syncHeldTool();
     this.lastPrompt = '';
     this.hudPrompt?.setText('');
-    this.hudStatus?.setText('E/Space mine/salvage · N new seed · P enter seed');
-    this.salvagedWreck = false;
-    this.minedStarterOre = false;
+    this.hudStatus?.setText('E/Space mine/salvage/place · 1-8 hotbar · N new seed · P enter seed');
     this.refreshWorldHud(worldData.seedLabel);
     this.refreshMovementHud();
   }
 
   private teardownWorld() {
+    this.inventoryPanel?.destroy();
+    this.inventoryPanel = undefined;
+    this.objectiveHud?.destroy();
+    this.objectiveHud = undefined;
+    this.clearStationSprites();
     this.movement?.destroy();
     this.movement = undefined;
     this.world?.destroy();
@@ -365,7 +417,7 @@ export class GameScene extends Phaser.Scene {
   private applyHarvest(result: HarvestResult) {
     if (result.ok && result.itemId) {
       this.addItem(result.itemId, result.amount);
-      if (result.itemId === 'copper_ore' || result.itemId === 'tin_ore') this.minedStarterOre = true;
+      this.firstSession.noteMine(result.kind ?? result.itemId, true);
     }
     this.hudStatus?.setText(result.message);
     this.refreshWorldHud(this.world?.getSeedLabel() ?? '');
@@ -376,7 +428,7 @@ export class GameScene extends Phaser.Scene {
       for (const [itemId, amount] of Object.entries(result.yields)) {
         this.addItem(itemId, amount);
       }
-      if (result.kind === 'drop_pod') this.salvagedWreck = true;
+      this.firstSession.noteSalvage(result.kind ?? '', true);
     }
     this.hudStatus?.setText(result.message);
     this.refreshWorldHud(this.world?.getSeedLabel() ?? '');
@@ -392,10 +444,17 @@ export class GameScene extends Phaser.Scene {
     };
   }
 
+  private craftProcess(processId: string): CraftResult {
+    const result = this.craftingHook.craftProcess(processId);
+    this.afterCraft(result);
+    return result;
+  }
+
   private craftFromInventory(request: CraftRequest): CraftResult {
+    if (request.processId) return this.craftProcess(request.processId);
     const needed = this.countRequestInputs(request);
     for (const [itemId, quantity] of Object.entries(needed)) {
-      if ((this.inventory[itemId] ?? 0) < quantity) {
+      if (this.inventory.count(itemId) < quantity) {
         return {
           success: false,
           message: `Your pack is short on ${materialName(itemId)}. Mine or salvage more before this craft.`
@@ -406,21 +465,31 @@ export class GameScene extends Phaser.Scene {
     const result = this.crafting.attempt({ ...request, tools });
     if (!result.success) return result;
     for (const [itemId, quantity] of Object.entries(needed)) {
-      this.inventory[itemId] = (this.inventory[itemId] ?? 0) - quantity;
+      this.inventory.remove(itemId, quantity);
     }
     for (const output of result.outputs ?? (result.output ? [{ id: result.output, quantity: 1 }] : [])) {
       if (getTool(output.id)) {
+        this.inventory.addTool(output.id);
         if (!this.tools.includes(output.id)) this.tools.push(output.id);
         if (output.id === BRONZE_PICKAXE_ID) {
-          this.equippedPickaxe = BRONZE_PICKAXE_ID;
-          this.world?.setEquippedTool(this.equippedPickaxe);
+          this.inventory.equip(BRONZE_PICKAXE_ID);
+          this.syncHeldTool();
         }
       } else {
         this.addItem(output.id, output.quantity);
       }
     }
-    this.refreshWorldHud(this.world?.getSeedLabel() ?? '');
+    this.afterCraft(result);
     return result;
+  }
+
+  private afterCraft(result: CraftResult): void {
+    for (const output of result.outputs ?? []) {
+      if (getTool(output.id) && !this.tools.includes(output.id)) this.tools.push(output.id);
+    }
+    this.firstSession.noteCraft(result.processId, result.success, result.success ? 1 : 0);
+    this.inventoryPanel?.refresh();
+    this.refreshWorldHud(this.world?.getSeedLabel() ?? '');
   }
 
   private countRequestInputs(request: CraftRequest): Record<string, number> {
@@ -435,7 +504,7 @@ export class GameScene extends Phaser.Scene {
 
   private feedSmelter(itemId: string) {
     if (this.smelterId < 0) return;
-    if ((this.inventory[itemId] ?? 0) <= 0) {
+    if (this.inventory.count(itemId) <= 0) {
       this.hudStatus?.setText(`Your pack has no ${materialName(itemId)} to feed the smelter.`);
       return;
     }
@@ -444,8 +513,9 @@ export class GameScene extends Phaser.Scene {
       this.hudStatus?.setText(`The smelter will not take more ${materialName(itemId)} right now.`);
       return;
     }
-    this.inventory[itemId] = (this.inventory[itemId] ?? 0) - moved;
+    this.inventory.remove(itemId, moved);
     this.hudStatus?.setText(`Fed ${moved} ${materialName(itemId)} into the smelter.`);
+    this.inventoryPanel?.refresh();
     this.refreshWorldHud(this.world?.getSeedLabel() ?? '');
   }
 
@@ -462,7 +532,42 @@ export class GameScene extends Phaser.Scene {
   }
 
   private addItem(itemId: string, amount: number) {
-    this.inventory[itemId] = (this.inventory[itemId] ?? 0) + amount;
+    this.inventory.add(itemId, amount);
+    this.inventoryPanel?.refresh();
+  }
+
+  private pointerOverUi(pointer: Phaser.Input.Pointer): boolean {
+    const hits = this.input.hitTestPointer(pointer);
+    return hits.some((obj) => (obj as unknown as { scrollFactorX?: number }).scrollFactorX === 0);
+  }
+
+  private onWorldNodeDown(nodeId: string, pointer: Phaser.Input.Pointer) {
+    if (this.uiConsumedPointer || this.pointerOverUi(pointer) || !this.world) return;
+    const world = this.cameras.main.getWorldPoint(pointer.x, pointer.y);
+    const node = this.world.getNode(nodeId);
+    const player = this.movement?.getPlayer();
+    if (!node || !player) return;
+    const nearPointer = Math.hypot(world.x - node.x, world.y - node.y) <= 28;
+    const nearPlayer = Math.hypot(player.x - node.x, player.y - node.y) <= 56;
+    if (!nearPointer && !nearPlayer) return;
+    this.holdingMine = true;
+    this.holdNodeId = nodeId;
+    this.lastMineTick = this.time.now;
+    if (isPlaceableStation(this.inventory.getHeldSlot()?.id)) return;
+    this.applyHarvest(this.world.harvestNode(nodeId, 1, this.miningToolId()));
+  }
+
+  private onWorldSalvageDown(propId: string, pointer: Phaser.Input.Pointer) {
+    if (this.uiConsumedPointer || this.pointerOverUi(pointer) || !this.world) return;
+    this.cameras.main.getWorldPoint(pointer.x, pointer.y);
+    if (isPlaceableStation(this.inventory.getHeldSlot()?.id)) return;
+    this.applySalvage(this.world.salvageProp(propId));
+  }
+
+  private clearPointerHold() {
+    this.holdingMine = false;
+    this.holdNodeId = undefined;
+    this.uiConsumedPointer = false;
   }
 
   private refreshWorldHud(seedLabel: string) {
@@ -470,28 +575,80 @@ export class GameScene extends Phaser.Scene {
     const copper = nodes.filter((node) => node.kind === 'copper' && node.remaining > 0).length;
     const tin = nodes.filter((node) => node.kind === 'tin' && node.remaining > 0).length;
     const salvage = this.world?.getSalvageProps().length ?? 0;
-    const pickaxe = getTool(this.equippedPickaxe)?.name ?? this.equippedPickaxe;
+    const held = this.inventory.getHeldSlot();
+    const pickaxe = held
+      ? `${this.inventory.describeItem(held.id)}${this.miningToolId() ? ` Mohs ${getTool(this.miningToolId()!)?.hardness ?? 0}` : ''}`
+      : 'empty hand';
     this.hudSeed?.setText(
       `World seed ${seedLabel}  ·  copper ${copper}  ·  tin ${tin}  ·  salvage ${salvage}  ·  ${pickaxe}`
     );
-    this.hudInventory?.setText(
-      `Pack  copper ore ${this.inventory.copper_ore ?? 0}  tin ore ${this.inventory.tin_ore ?? 0}  ` +
-        `copper ${this.inventory.copper ?? 0}  tin ${this.inventory.tin ?? 0}  ` +
-        `wood ${this.inventory.wood ?? 0}  bronze ${this.inventory.bronze ?? 0}`
-    );
+    this.hudInventory?.setText(`Pack  ${this.inventory.summary(8)}`);
     this.refreshObjectiveHud();
   }
 
   private refreshObjectiveHud() {
-    if (!this.hudObjective) return;
-    const step = !this.salvagedWreck
-      ? '1 Salvage the drop-pod wreck beside spawn'
-      : !this.minedStarterOre
-        ? '2 Mine the nearby copper and tin veins'
-        : (this.inventory.copper ?? 0) < 1 || (this.inventory.tin ?? 0) < 1
-          ? '3 Smelt ore in the furnace, then alloy bronze under heat'
-          : '4 Cast the first bronze tool';
-    this.hudObjective.setText(`Objective  ${step}`);
+    this.objectiveHud?.render(this.firstSession);
+  }
+
+  private miningToolId(): string | null {
+    return this.inventory.miningToolId();
+  }
+
+  private syncHeldTool() {
+    this.equippedPickaxe = this.miningToolId() ?? '';
+    this.world?.setEquippedTool(this.miningToolId());
+  }
+
+  private tryPlaceHeldStation(pointer: Phaser.Input.Pointer): boolean {
+    if (!isPlaceableStation(this.inventory.getHeldSlot()?.id)) return false;
+    const world = this.cameras.main.getWorldPoint(pointer.x, pointer.y);
+    return this.tryPlaceHeldStationAt(world.x, world.y);
+  }
+
+  private tryPlaceHeldStationAt(x: number, y: number): boolean {
+    const held = this.inventory.getHeldSlot();
+    if (!held || !isPlaceableStation(held.id)) return false;
+    const player = this.movement?.getPlayer();
+    if (!player || !this.world) return false;
+    const blocked = this.world.isBlockedAt(x, y);
+    const result = this.claimStations.placeFromInventory(
+      this.inventory,
+      this.workshop,
+      held.id,
+      x,
+      y,
+      player.x,
+      player.y,
+      blocked
+    );
+    this.hudStatus?.setText(result.message);
+    if (result.ok && result.station) {
+      this.drawStation(result.station.stationId, result.station.x, result.station.y);
+      if (result.station.stationId === 'furnace') this.firstSession.noteFurnacePlaced(true);
+      this.inventoryPanel?.refresh();
+      this.refreshWorldHud(this.world.getSeedLabel());
+    }
+    return true;
+  }
+
+  private drawStation(stationId: string, x: number, y: number) {
+    const color = stationId === 'furnace' ? 0x6a4030 : stationId === 'forge' ? 0x4a4038 : 0x8a4b2a;
+    const body = this.add.rectangle(x, y, 28, 22, color, 0.95).setStrokeStyle(2, 0xd0893a, 1).setDepth(4);
+    const label = this.add
+      .text(x, y - 18, stationId.replace(/_/g, ' '), {
+        color: '#e0b15a',
+        fontSize: '10px',
+        fontFamily: 'monospace'
+      })
+      .setOrigin(0.5)
+      .setDepth(5);
+    this.stationSprites.push(body);
+    this.stationSprites.push(label as unknown as Phaser.GameObjects.Rectangle);
+  }
+
+  private clearStationSprites() {
+    for (const sprite of this.stationSprites) sprite.destroy();
+    this.stationSprites = [];
   }
 
   private refreshFactoryHud() {
@@ -506,8 +663,8 @@ export class GameScene extends Phaser.Scene {
       smelterText = `  smelter ${smelter.heat.toFixed(0)} in ${input} fuel ${fuel} out ${output}`;
     }
     this.hudFactory.setText(
-      `Factory  entities ${stats.entityCount}  visible ${stats.visibleCount}  awake belts ${stats.awakeBelts}  ` +
-        `smelters ${stats.awakeSmelters}  assemblers ${stats.awakeAssemblers}  tick ${stats.simMs.toFixed(2)}ms` +
+      `Factory ${stats.entityCount} vis ${stats.visibleCount} belts ${stats.awakeBelts} ` +
+        `smelt ${stats.awakeSmelters} asm ${stats.awakeAssemblers} ${stats.simMs.toFixed(1)}ms` +
         smelterText
     );
   }

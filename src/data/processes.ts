@@ -25,7 +25,7 @@ export interface ProcessToolRequirement {
 export interface ProcessDefinition {
   id: string;
   name: string;
-  kind: 'mine' | 'smelt' | 'alloy' | 'cast' | 'forge';
+  kind: 'mine' | 'smelt' | 'alloy' | 'cast' | 'forge' | 'craft';
   inputs: ProcessInput[];
   outputs: ProcessOutput[];
   ratios?: ProcessRatio[];
@@ -206,6 +206,123 @@ export const processes: ProcessDefinition[] = [
     strict: true
   },
   {
+    id: 'make_charcoal',
+    name: 'make charcoal',
+    kind: 'craft',
+    inputs: [{ material: 'wood', quantity: 1 }],
+    outputs: [{ item: 'charcoal', quantity: 1 }],
+    minHeat: 300,
+    stations: ['campfire', 'furnace', 'forge', 'blast_furnace'],
+    requiredTools: [],
+    strict: false
+  },
+  {
+    id: 'craft_clay_crucible',
+    name: 'craft clay crucible',
+    kind: 'craft',
+    inputs: [{ material: 'clay', quantity: 2 }],
+    outputs: [{ item: 'clay_crucible', quantity: 1 }],
+    minHeat: 0,
+    stations: ['hands', 'workbench'],
+    requiredTools: [],
+    strict: false
+  },
+  {
+    id: 'craft_clay_mold',
+    name: 'craft clay mold',
+    kind: 'craft',
+    inputs: [{ material: 'clay', quantity: 2 }],
+    outputs: [{ item: 'clay_mold', quantity: 1 }],
+    minHeat: 0,
+    stations: ['hands', 'workbench'],
+    requiredTools: [],
+    strict: false
+  },
+  {
+    id: 'craft_stone_pickaxe',
+    name: 'craft stone pickaxe',
+    kind: 'craft',
+    inputs: [
+      { material: 'stone', quantity: 2 },
+      { material: 'wood', quantity: 1 }
+    ],
+    outputs: [{ item: 'stone_pickaxe', quantity: 1 }],
+    minHeat: 0,
+    stations: ['hands', 'workbench'],
+    requiredTools: [],
+    strict: false
+  },
+  {
+    id: 'build_furnace',
+    name: 'build furnace',
+    kind: 'craft',
+    inputs: [
+      { material: 'stone', quantity: 8 },
+      { material: 'clay', quantity: 4 }
+    ],
+    outputs: [{ item: 'furnace', quantity: 1 }],
+    minHeat: 0,
+    stations: ['hands', 'workbench'],
+    requiredTools: [],
+    strict: false
+  },
+  {
+    id: 'build_forge',
+    name: 'build forge',
+    kind: 'craft',
+    inputs: [
+      { material: 'stone', quantity: 10 },
+      { material: 'iron', quantity: 2 }
+    ],
+    outputs: [{ item: 'forge', quantity: 1 }],
+    minHeat: 0,
+    stations: ['workbench'],
+    requiredTools: [{ category: 'hammer', minTier: 2, minHardness: 4, capabilities: ['strike'] }],
+    strict: false
+  },
+  {
+    id: 'cast_copper_tongs',
+    name: 'cast copper tongs',
+    kind: 'cast',
+    inputs: [{ material: 'copper', quantity: 1 }],
+    outputs: [{ item: 'copper_tongs', quantity: 1 }],
+    minHeat: 1085,
+    stations: ['furnace', 'forge', 'blast_furnace'],
+    requiredTools: [
+      { category: 'tongs', minTier: 1, minHardness: 2.5, capabilities: ['hold'] },
+      { category: 'mold', minTier: 1, minHardness: 1, capabilities: ['cast'] }
+    ],
+    strict: false
+  },
+  {
+    id: 'cast_copper_pickaxe',
+    name: 'cast copper pickaxe',
+    kind: 'cast',
+    inputs: [{ material: 'copper', quantity: 1 }],
+    outputs: [{ item: 'copper_pickaxe', quantity: 1 }],
+    minHeat: 1085,
+    stations: ['furnace', 'forge', 'blast_furnace'],
+    requiredTools: [
+      { category: 'tongs', minTier: 1, minHardness: 2.5, capabilities: ['hold'] },
+      { category: 'mold', minTier: 1, minHardness: 1, capabilities: ['cast'] }
+    ],
+    strict: false
+  },
+  {
+    id: 'cast_copper_hammer',
+    name: 'cast copper hammer',
+    kind: 'cast',
+    inputs: [{ material: 'copper', quantity: 1 }],
+    outputs: [{ item: 'copper_hammer', quantity: 1 }],
+    minHeat: 1085,
+    stations: ['furnace', 'forge', 'blast_furnace'],
+    requiredTools: [
+      { category: 'tongs', minTier: 1, minHardness: 2.5, capabilities: ['hold'] },
+      { category: 'mold', minTier: 1, minHardness: 1, capabilities: ['cast'] }
+    ],
+    strict: false
+  },
+  {
     id: 'cast_bronze_pickaxe',
     name: 'cast bronze pickaxe',
     kind: 'cast',
@@ -217,6 +334,54 @@ export const processes: ProcessDefinition[] = [
       { category: 'tongs', minTier: 1, minHardness: 2.5, capabilities: ['hold'] },
       { category: 'mold', minTier: 1, minHardness: 1, capabilities: ['cast'] }
     ],
+    strict: false
+  },
+  {
+    id: 'cast_bronze_hammer',
+    name: 'cast bronze hammer',
+    kind: 'cast',
+    inputs: [{ material: 'bronze', quantity: 1 }],
+    outputs: [{ item: 'bronze_hammer', quantity: 1 }],
+    minHeat: 950,
+    stations: ['furnace', 'forge', 'blast_furnace'],
+    requiredTools: [
+      { category: 'tongs', minTier: 1, minHardness: 2.5, capabilities: ['hold'] },
+      { category: 'mold', minTier: 1, minHardness: 1, capabilities: ['cast'] }
+    ],
+    strict: false
+  },
+  {
+    id: 'forge_iron_tongs',
+    name: 'forge iron tongs',
+    kind: 'forge',
+    inputs: [{ material: 'iron', quantity: 1 }],
+    outputs: [{ item: 'iron_tongs', quantity: 1 }],
+    minHeat: 900,
+    stations: ['forge', 'blast_furnace'],
+    requiredTools: [
+      { category: 'hammer', minTier: 3, minHardness: 4.5, capabilities: ['strike'] },
+      { category: 'anvil', minTier: 1, minHardness: 4, capabilities: ['support'] },
+      { category: 'tongs', minTier: 3, minHardness: 4, capabilities: ['hold'] }
+    ],
+    workpieceHardness: 4,
+    hardnessMode: 'exceed',
+    strict: false
+  },
+  {
+    id: 'forge_steel_pickaxe',
+    name: 'forge steel pickaxe',
+    kind: 'forge',
+    inputs: [{ material: 'steel', quantity: 1 }],
+    outputs: [{ item: 'steel_pickaxe', quantity: 1 }],
+    minHeat: 1100,
+    stations: ['forge', 'blast_furnace'],
+    requiredTools: [
+      { category: 'hammer', minTier: 3, minHardness: 4.5, capabilities: ['strike'] },
+      { category: 'anvil', minTier: 1, minHardness: 4, capabilities: ['support'] },
+      { category: 'tongs', minTier: 3, minHardness: 4, capabilities: ['hold'] }
+    ],
+    workpieceHardness: 5.5,
+    hardnessMode: 'meet',
     strict: false
   },
   {
