@@ -36,16 +36,17 @@ const STARTER_TOOLS = ['stone_pickaxe', 'copper_tongs', 'clay_crucible', 'clay_m
 export class Inventory {
   private slots: Array<InventorySlot | null> = Array.from({ length: INVENTORY_SIZE }, () => null);
   private activeToolId?: string;
+  private selectedHotbar = 0;
 
   static starter(): Inventory {
     const bag = new Inventory();
-    for (const [id, quantity] of Object.entries(STARTER_COUNTS)) {
-      bag.add(id, quantity);
-    }
     for (const toolId of STARTER_TOOLS) {
       bag.addTool(toolId);
     }
-    bag.equip('stone_pickaxe');
+    for (const [id, quantity] of Object.entries(STARTER_COUNTS)) {
+      bag.add(id, quantity);
+    }
+    bag.selectHotbar(0);
     return bag;
   }
 
@@ -62,6 +63,14 @@ export class Inventory {
     if (!id || quantity <= 0) return;
     if (getTool(id)) {
       for (let i = 0; i < quantity; i++) this.addTool(id);
+      return;
+    }
+    if (!this.canStack(id)) {
+      for (let i = 0; i < quantity; i++) {
+        const index = this.slots.findIndex((slot) => !slot);
+        if (index < 0) return;
+        this.slots[index] = { id, quantity: 1 };
+      }
       return;
     }
     let remaining = quantity;
@@ -236,10 +245,37 @@ export class Inventory {
   equip(id: string): boolean {
     if (this.count(id) <= 0 || !getTool(id)) return false;
     this.activeToolId = id;
+    const hotbarIndex = this.slots.findIndex((slot, index) => index < HOTBAR_SIZE && slot?.id === id);
+    if (hotbarIndex >= 0) this.selectedHotbar = hotbarIndex;
     return true;
   }
 
+  selectHotbar(index: number): boolean {
+    if (!Number.isInteger(index) || index < 0 || index >= HOTBAR_SIZE) return false;
+    this.selectedHotbar = index;
+    const held = this.slots[index];
+    this.activeToolId = held && getTool(held.id) ? held.id : undefined;
+    return true;
+  }
+
+  getSelectedHotbarIndex(): number {
+    return this.selectedHotbar;
+  }
+
+  getHeldSlot(): InventorySlot | null {
+    return this.getSlot(this.selectedHotbar);
+  }
+
+  miningToolId(): string | null {
+    const held = this.getHeldSlot();
+    const tool = held ? getTool(held.id) : undefined;
+    if (tool?.category === 'pickaxe' && tool.capabilities.includes('mine')) return tool.id;
+    return null;
+  }
+
   getActiveTool(): Tool | undefined {
+    const heldId = this.miningToolId();
+    if (heldId) return getTool(heldId);
     return this.activeToolId ? getTool(this.activeToolId) : undefined;
   }
 

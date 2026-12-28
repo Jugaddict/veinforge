@@ -152,7 +152,7 @@ export class CraftingSession {
 
   private grant(id: string, quantity: number): void {
     if (getStation(id)) {
-      this.workshop.unlock(id);
+      this.inventory.add(id, quantity);
       return;
     }
     if (getTool(id) || getItem(id)?.kind === 'tool' || getItem(id)?.kind === 'mold') {

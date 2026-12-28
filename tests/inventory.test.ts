@@ -203,15 +203,15 @@ describe('tool crafting and hardness progression', () => {
     expect(inventory.getActiveTool()?.hardness).toBe(4);
   });
 
-  it('builds a furnace from bag stone and clay, then unlocks it', () => {
+  it('builds a furnace kit into the bag from stone and clay', () => {
     const { inventory, workshop, session } = setup();
     workshop.select('workbench');
     const result = session.craft('build_furnace');
     expect(result.success).toBe(true);
-    expect(workshop.owns('furnace')).toBe(true);
+    expect(inventory.count('furnace')).toBe(1);
+    expect(workshop.owns('furnace')).toBe(false);
     expect(inventory.count('stone')).toBe(4);
     expect(inventory.count('clay')).toBe(2);
-    expect(workshop.select('furnace').success).toBe(true);
   });
 
   it('raises mining hardness from stone to bronze to steel', () => {

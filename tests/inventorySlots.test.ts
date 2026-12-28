@@ -48,4 +48,18 @@ describe('inventory slot drag-and-drop data', () => {
     expect(result.ok).toBe(false);
     expect(bag.getSlots()).toEqual(before);
   });
+
+  it('selects hotbar slots and keeps stack counts after a merge', () => {
+    const bag = Inventory.starter();
+    expect(bag.selectHotbar(1)).toBe(true);
+    expect(bag.getSelectedHotbarIndex()).toBe(1);
+    expect(bag.selectHotbar(9)).toBe(false);
+
+    bag.place(10, 'clay', 3);
+    bag.place(11, 'clay', 2);
+    const merged = bag.moveSlot(11, 10);
+    expect(merged.ok).toBe(true);
+    expect(bag.getSlot(10)?.quantity).toBe(5);
+    expect(bag.getSlot(11)).toBeNull();
+  });
 });
