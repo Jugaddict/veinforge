@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BalanceMode,
   Dir,
   FactorySimulator,
   FIXED_DT_MS,
   InserterPhase,
+  Layer,
   UndergroundRole,
 } from '../src/systems/Factory';
-import { placeSampleFactory } from '../src/systems/FactoryLayout';
+import { placeSampleFactory, snapWorldToTile, validateGridPlacement } from '../src/systems/FactoryLayout';
 import { createFactoryProjection } from '../src/systems/FactoryProjection';
 import { generateWorldData } from '../src/systems/worldData';
 
@@ -363,6 +365,146 @@ describe('four-way free-plane routing', () => {
     expect(factory.getUnderground(exitId).span).toBe(2);
     const exitItems = factory.getUnderground(exitId).items;
     expect(exitItems.length + factory.getUnderground(entry).tunnelCount + factory.getUnderground(entry).items.length).toBeGreaterThan(0);
+  });
+});
+
+describe('manifolds and mergers', () => {
+  it('overflows a manifold splitter to side lanes when the primary output is full', () => {
+    const factory = new FactorySimulator();
+    const input = factory.placeBelt(0, 1, Dir.East);
+    factory.placeSplitter(1, 1, Dir.East, BalanceMode.Manifold);
+    const north = factory.placeBelt(1, 0, Dir.East);
+    const east = factory.placeBelt(2, 1, Dir.East);
+    factory.placeBelt(1, 2, Dir.East);
+    factory.insertIntoBelt(east, 'copper', 0.0);
+    factory.insertIntoBelt(east, 'copper', 0.25);
+    factory.insertIntoBelt(east, 'copper', 0.5);
+    factory.insertIntoBelt(east, 'copper', 0.75);
+    factory.insertIntoBelt(input, 'tin', 0.9);
+
+    runTicks(factory, 40);
+    expect(factory.getBelt(east).items).toHaveLength(4);
+    expect(factory.getBelt(north).items.some((item) => item.item === 'tin')).toBe(true);
+  });
+
+  it('round-robins a merger and prefers the primary lane in manifold mode', () => {
+    const balanced = new FactorySimulator();
+    const left = balanced.placeBelt(1, 0, Dir.South);
+    const back = balanced.placeBelt(0, 1, Dir.East);
+    const merger = balanced.placeMerger(1, 1, Dir.East, BalanceMode.RoundRobin);
+    const out = balanced.placeBelt(2, 1, Dir.East);
+    balanced.insertIntoBelt(left, 'copper', 0.9);
+    balanced.insertIntoBelt(back, 'tin', 0.9);
+    runTicks(balanced, 24);
+    const merged = balanced.getBelt(out).items.map((item) => item.item);
+    expect(merged.includes('copper') || balanced.getBelt(merger).items.some((item) => item.item === 'copper')).toBe(true);
+    expect(merged.includes('tin') || balanced.getBelt(merger).items.some((item) => item.item === 'tin')).toBe(true);
+
+    const manifold = new FactorySimulator();
+    const side = manifold.placeBelt(1, 0, Dir.South);
+    const primary = manifold.placeBelt(0, 1, Dir.East);
+    const merge = manifold.placeMerger(1, 1, Dir.East, BalanceMode.Manifold);
+    manifold.placeBelt(2, 1, Dir.East);
+    manifold.insertIntoBelt(side, 'copper', 0.9);
+    manifold.insertIntoBelt(primary, 'tin', 0.9);
+    runTicks(manifold, 4);
+    expect(
+      manifold.getBelt(merge).items.some((item) => item.item === 'tin') ||
+        manifold.getBelt(primary).items.length === 0,
+    ).toBe(true);
+    expect(manifold.getBelt(side).items.some((item) => item.item === 'copper')).toBe(true);
+    runTicks(manifold, 20);
+    expect(
+      manifold.getBelt(merge).items.some((item) => item.item === 'copper') ||
+        manifold.getBelt(2).items.some((item) => item.item === 'copper') ||
+        manifold.getBelt(side).items.length === 0,
+    ).toBe(true);
+  });
+});
+
+describe('strict backpressure', () => {
+  it('stalls a belt when downstream is full and resumes after space frees', () => {
+    const factory = new FactorySimulator();
+    const a = factory.placeBelt(0, 0, Dir.East);
+    const b = factory.placeBelt(1, 0, Dir.East);
+    factory.insertIntoBelt(b, 'copper', 0.0);
+    factory.insertIntoBelt(b, 'copper', 0.25);
+    factory.insertIntoBelt(b, 'copper', 0.5);
+    factory.insertIntoBelt(b, 'copper', 0.75);
+    factory.insertIntoBelt(a, 'tin', 0.9);
+    runTicks(factory, 16);
+    expect(factory.getBelt(a).stalled).toBe(true);
+
+    factory.insertIntoBelt(b, 'wood', 0); // still full
+    expect(factory.getBelt(b).items).toHaveLength(4);
+
+    const freed = new FactorySimulator();
+    const src = freed.placeBelt(0, 1, Dir.East);
+    const dst = freed.placeBelt(1, 1, Dir.East);
+    freed.insertIntoBelt(dst, 'copper', 0.0);
+    freed.insertIntoBelt(dst, 'copper', 0.25);
+    freed.insertIntoBelt(dst, 'copper', 0.5);
+    freed.insertIntoBelt(dst, 'copper', 0.75);
+    freed.insertIntoBelt(src, 'tin', 0.9);
+    runTicks(freed, 16);
+    expect(freed.getBelt(src).stalled).toBe(true);
+    expect(freed.getBelt(src).items[0]?.item).toBe('tin');
+
+    const dstState = freed.getRenderState();
+    dstState.beltCount[dst] = 3;
+    runTicks(freed, 40);
+    expect(freed.getBelt(src).items.length + freed.getBelt(dst).items.filter((item) => item.item === 'tin').length).toBeGreaterThan(0);
+    expect(freed.getBelt(dst).items.some((item) => item.item === 'tin')).toBe(true);
+  });
+
+  it('stalls a smelter when the output stack is full and resumes after extraction', () => {
+    const factory = new FactorySimulator();
+    const smelter = factory.placeSmelter(0, 0);
+    factory.insertIntoSmelter(smelter, 'wood', 50);
+    factory.insertIntoSmelter(smelter, 'tin_ore', 50);
+    runTicks(factory, 2200);
+    const full = factory.getSmelter(smelter);
+    expect(full.outputCount).toBe(50);
+    factory.insertIntoSmelter(smelter, 'tin_ore', 4);
+    const progress = factory.getSmelter(smelter).progress;
+    runTicks(factory, 40);
+    expect(factory.getSmelter(smelter).outputCount).toBe(50);
+    expect(factory.getSmelter(smelter).progress).toBe(progress);
+
+    factory.takeSmelterOutput(smelter, 1);
+    runTicks(factory, 80);
+    expect(factory.getSmelter(smelter).outputCount).toBeGreaterThan(49);
+  });
+});
+
+describe('grid placement and logistics layers', () => {
+  it('snaps world positions to the tile grid and rejects occupied cells', () => {
+    expect(snapWorldToTile(25, 41, 20)).toEqual({ x: 1, y: 2 });
+    const factory = new FactorySimulator();
+    factory.placeBelt(1, 2, Dir.East);
+    const blocked = validateGridPlacement(factory, 25, 41, Layer.Ground, 20);
+    expect(blocked.ok).toBe(false);
+    const open = validateGridPlacement(factory, 45, 41, Layer.Ground, 20);
+    expect(open).toMatchObject({ ok: true, x: 2, y: 2, layer: Layer.Ground });
+  });
+
+  it('lets ground, underground, and elevated belts share a tile without colliding', () => {
+    const factory = new FactorySimulator();
+    const ground = factory.placeBelt(4, 4, Dir.East, Layer.Ground);
+    const elevated = factory.placeBelt(4, 4, Dir.East, Layer.Elevated);
+    const tunnel = factory.placeBelt(4, 4, Dir.East, Layer.Underground);
+    expect(factory.entityAt(4, 4, Layer.Ground)).toBe(ground);
+    expect(factory.entityAt(4, 4, Layer.Elevated)).toBe(elevated);
+    expect(factory.entityAt(4, 4, Layer.Underground)).toBe(tunnel);
+    expect(() => factory.placeBelt(4, 4, Dir.East, Layer.Ground)).toThrow(/occupied/);
+
+    const crossing = new FactorySimulator();
+    crossing.placeUndergroundBelt(0, 0, Dir.East, UndergroundRole.In);
+    crossing.placeBelt(1, 0, Dir.South, Layer.Ground);
+    crossing.placeUndergroundBelt(3, 0, Dir.East, UndergroundRole.Out);
+    crossing.step();
+    expect(crossing.canPlace(1, 0, Layer.Underground)).toBe(false);
+    expect(crossing.entityAt(1, 0, Layer.Ground)).toBeGreaterThanOrEqual(0);
   });
 });
 

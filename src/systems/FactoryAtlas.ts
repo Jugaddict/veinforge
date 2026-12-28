@@ -42,7 +42,7 @@ export const AtlasFrame = {
 export function ensureFactoryAtlas(scene: Phaser.Scene): void {
   if (scene.textures.exists(FACTORY_ATLAS_KEY)) return;
 
-  const rows = 12;
+  const rows = 14;
   const texture = scene.textures.createCanvas(FACTORY_ATLAS_KEY, COLS * FRAME, rows * FRAME);
   if (!texture) return;
   const ctx = texture.context;
@@ -90,6 +90,26 @@ export function ensureFactoryAtlas(scene: Phaser.Scene): void {
   stamp(AtlasFrame.overlay('bar'), (x, y) => {
     ctx.fillStyle = PALETTE.hazard;
     ctx.fillRect(x + 2, y + 2, FRAME - 4, 2);
+  });
+  stamp(AtlasFrame.overlay('spark'), (x, y) => {
+    ctx.fillStyle = PALETTE.hazard;
+    ctx.fillRect(x + 9, y + 6, 2, 2);
+    ctx.fillRect(x + 6, y + 10, 2, 2);
+    ctx.fillRect(x + 12, y + 11, 2, 2);
+    ctx.fillStyle = PALETTE.moltenHi;
+    ctx.fillRect(x + 9, y + 9, 2, 2);
+  });
+  stamp(AtlasFrame.overlay('smoke'), (x, y) => {
+    ctx.fillStyle = 'rgba(180,180,180,0.7)';
+    ctx.beginPath();
+    ctx.arc(x + 10, y + 8, 3, 0, Math.PI * 2);
+    ctx.arc(x + 8, y + 11, 2.4, 0, Math.PI * 2);
+    ctx.fill();
+  });
+  stamp(AtlasFrame.overlay('pulse'), (x, y) => {
+    ctx.strokeStyle = PALETTE.orange;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x + 4, y + 4, FRAME - 8, FRAME - 8);
   });
   stamp(AtlasFrame.overlay('molten'), (x, y) => {
     ctx.fillStyle = PALETTE.molten;

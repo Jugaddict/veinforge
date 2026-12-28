@@ -3,7 +3,8 @@ import {
   FactorySimulator,
   UndergroundRole,
 } from './Factory';
-import { TileId, type WorldData } from './worldData';
+import { TILE_SIZE, TileId, type WorldData } from './worldData';
+import { Layer } from './Factory';
 
 const SAMPLE_WIDTH = 16;
 const SAMPLE_HEIGHT = 5;
@@ -21,6 +22,25 @@ export interface FactoryPad {
   originY: number;
   width: number;
   height: number;
+}
+
+export function snapWorldToTile(worldX: number, worldY: number, tileSize = TILE_SIZE): { x: number; y: number } {
+  return {
+    x: Math.floor(worldX / tileSize),
+    y: Math.floor(worldY / tileSize),
+  };
+}
+
+export function validateGridPlacement(
+  factory: FactorySimulator,
+  worldX: number,
+  worldY: number,
+  layer: Layer = Layer.Ground,
+  tileSize = TILE_SIZE,
+): { ok: boolean; x: number; y: number; layer: Layer; reason: string } {
+  const tile = snapWorldToTile(worldX, worldY, tileSize);
+  const result = factory.validatePlacement(tile.x, tile.y, layer);
+  return { ok: result.ok, x: tile.x, y: tile.y, layer, reason: result.reason };
 }
 
 function isOpenTile(data: WorldData, x: number, y: number): boolean {

@@ -24,6 +24,7 @@ export const EntityKind = {
   Splitter: 5,
   UndergroundBelt: 6,
   Assembler: 7,
+  Merger: 8,
 } as const;
 export type EntityKind = (typeof EntityKind)[keyof typeof EntityKind];
 
@@ -40,6 +41,19 @@ export const UndergroundRole = {
   Out: 2,
 } as const;
 export type UndergroundRole = (typeof UndergroundRole)[keyof typeof UndergroundRole];
+
+export const Layer = {
+  Underground: 0,
+  Ground: 1,
+  Elevated: 2,
+} as const;
+export type Layer = (typeof Layer)[keyof typeof Layer];
+
+export const BalanceMode = {
+  RoundRobin: 0,
+  Manifold: 1,
+} as const;
+export type BalanceMode = (typeof BalanceMode)[keyof typeof BalanceMode];
 
 export const ItemId = {
   None: 0,
@@ -269,6 +283,7 @@ export interface FactoryRenderState {
   posX: Int16Array;
   posY: Int16Array;
   dir: Uint8Array;
+  layer: Uint8Array;
   alive: Uint8Array;
   beltCount: Uint8Array;
   beltItem: Uint16Array;
@@ -317,8 +332,8 @@ export function itemNameFromId(id: number): string {
   return ITEM_NAMES[id] ?? '';
 }
 
-function packCoord(x: number, y: number): number {
-  return ((x + 32768) << 16) | ((y + 32768) & 0xffff);
+function packCoord(x: number, y: number, layer: number = Layer.Ground): number {
+  return layer * 4_294_967_296 + (x + 32768) * 65536 + (y + 32768);
 }
 
 function opposite(dir: number): number {
@@ -338,7 +353,12 @@ function isFuel(item: number): boolean {
 }
 
 function isTransportKind(kind: number): boolean {
-  return kind === EntityKind.Belt || kind === EntityKind.Splitter || kind === EntityKind.UndergroundBelt;
+  return (
+    kind === EntityKind.Belt ||
+    kind === EntityKind.Splitter ||
+    kind === EntityKind.UndergroundBelt ||
+    kind === EntityKind.Merger
+  );
 }
 
 function clampSpan(span: number): number {
@@ -371,6 +391,7 @@ export class FactorySimulator {
   private posX: I16 = new Int16Array(0);
   private posY: I16 = new Int16Array(0);
   private dir: U8 = new Uint8Array(0);
+  private layer: U8 = new Uint8Array(0);
   private alive: U8 = new Uint8Array(0);
 
   private beltCount: U8 = new Uint8Array(0);
@@ -416,6 +437,10 @@ export class FactorySimulator {
 
   private splitOut: I32 = new Int32Array(0);
   private splitCursor: U8 = new Uint8Array(0);
+  private splitMode: U8 = new Uint8Array(0);
+  private mergeIn: I32 = new Int32Array(0);
+  private mergeCursor: U8 = new Uint8Array(0);
+  private mergeMode: U8 = new Uint8Array(0);
 
   private ugRole: U8 = new Uint8Array(0);
   private ugPair: I32 = new Int32Array(0);
@@ -446,6 +471,7 @@ export class FactorySimulator {
     posX: this.posX,
     posY: this.posY,
     dir: this.dir,
+    layer: this.layer,
     alive: this.alive,
     beltCount: this.beltCount,
     beltItem: this.beltItem,
@@ -497,6 +523,7 @@ export class FactorySimulator {
     const t = type.toLowerCase();
     const x = this.nextFreeX();
     if (t.includes('underground')) this.placeUndergroundBelt(x, 0, Dir.East, UndergroundRole.In);
+    else if (t.includes('merger')) this.placeMerger(x, 0, Dir.East);
     else if (t.includes('splitter')) this.placeSplitter(x, 0, Dir.East);
     else if (t.includes('assembler')) this.placeAssembler(x, 0, Dir.East);
     else if (t.includes('belt')) this.placeBelt(x, 0, Dir.East);
@@ -549,23 +576,23 @@ export class FactorySimulator {
     this.topologyDirty = true;
   }
 
-  placeBelt(x: number, y: number, dir: Dir): number {
-    const id = this.alloc(EntityKind.Belt, x, y, dir);
+  placeBelt(x: number, y: number, dir: Dir, layer: Layer = Layer.Ground): number {
+    const id = this.alloc(EntityKind.Belt, x, y, dir, layer);
     this.beltNext[id] = -1;
     this.topologyDirty = true;
     return id;
   }
 
-  placeSmelter(x: number, y: number, dir: Dir = Dir.East): number {
-    const id = this.alloc(EntityKind.Smelter, x, y, dir);
+  placeSmelter(x: number, y: number, dir: Dir = Dir.East, layer: Layer = Layer.Ground): number {
+    const id = this.alloc(EntityKind.Smelter, x, y, dir, layer);
     this.smeltHeat[id] = AMBIENT_HEAT;
     this.smeltRecipe[id] = -1;
     this.topologyDirty = true;
     return id;
   }
 
-  placeInserter(x: number, y: number, dir: Dir, filter?: string | null): number {
-    const id = this.alloc(EntityKind.Inserter, x, y, dir);
+  placeInserter(x: number, y: number, dir: Dir, filter?: string | null, layer: Layer = Layer.Ground): number {
+    const id = this.alloc(EntityKind.Inserter, x, y, dir, layer);
     this.insFilter[id] = filter ? itemIdFromName(filter) : ItemId.None;
     this.insPickup[id] = -1;
     this.insDrop[id] = -1;
@@ -574,16 +601,17 @@ export class FactorySimulator {
     return id;
   }
 
-  placeContainer(x: number, y: number): number {
-    const id = this.alloc(EntityKind.Container, x, y, Dir.East);
+  placeContainer(x: number, y: number, layer: Layer = Layer.Ground): number {
+    const id = this.alloc(EntityKind.Container, x, y, Dir.East, layer);
     this.topologyDirty = true;
     return id;
   }
 
-  placeSplitter(x: number, y: number, dir: Dir): number {
-    const id = this.alloc(EntityKind.Splitter, x, y, dir);
+  placeSplitter(x: number, y: number, dir: Dir, mode: BalanceMode = BalanceMode.RoundRobin, layer: Layer = Layer.Ground): number {
+    const id = this.alloc(EntityKind.Splitter, x, y, dir, layer);
     this.beltNext[id] = -1;
     this.splitCursor[id] = 0;
+    this.splitMode[id] = mode;
     const base = id * SPLITTER_OUTPUTS;
     this.splitOut[base] = -1;
     this.splitOut[base + 1] = -1;
@@ -592,8 +620,21 @@ export class FactorySimulator {
     return id;
   }
 
-  placeUndergroundBelt(x: number, y: number, dir: Dir, role: UndergroundRole): number {
-    const id = this.alloc(EntityKind.UndergroundBelt, x, y, dir);
+  placeMerger(x: number, y: number, dir: Dir, mode: BalanceMode = BalanceMode.RoundRobin, layer: Layer = Layer.Ground): number {
+    const id = this.alloc(EntityKind.Merger, x, y, dir, layer);
+    this.beltNext[id] = -1;
+    this.mergeCursor[id] = 0;
+    this.mergeMode[id] = mode;
+    const base = id * SPLITTER_OUTPUTS;
+    this.mergeIn[base] = -1;
+    this.mergeIn[base + 1] = -1;
+    this.mergeIn[base + 2] = -1;
+    this.topologyDirty = true;
+    return id;
+  }
+
+  placeUndergroundBelt(x: number, y: number, dir: Dir, role: UndergroundRole, layer: Layer = Layer.Ground): number {
+    const id = this.alloc(EntityKind.UndergroundBelt, x, y, dir, layer);
     this.beltNext[id] = -1;
     this.ugRole[id] = role;
     this.ugPair[id] = -1;
@@ -615,8 +656,8 @@ export class FactorySimulator {
     return { entry, exit };
   }
 
-  placeAssembler(x: number, y: number, dir: Dir = Dir.East): number {
-    const id = this.alloc(EntityKind.Assembler, x, y, dir);
+  placeAssembler(x: number, y: number, dir: Dir = Dir.East, layer: Layer = Layer.Ground): number {
+    const id = this.alloc(EntityKind.Assembler, x, y, dir, layer);
     this.asmRecipe[id] = -1;
     this.asmPowered[id] = 1;
     this.topologyDirty = true;
@@ -677,6 +718,7 @@ export class FactorySimulator {
     state.posX = this.posX;
     state.posY = this.posY;
     state.dir = this.dir;
+    state.layer = this.layer;
     state.alive = this.alive;
     state.beltCount = this.beltCount;
     state.beltItem = this.beltItem;
@@ -728,7 +770,9 @@ export class FactorySimulator {
 
   getBelt(id: number): BeltView {
     this.ensureTopology();
-    this.assertKind(id, EntityKind.Belt);
+    if (id < 0 || id >= this.count || !isTransportKind(this.kind[id])) {
+      throw new Error(`Entity ${id} is not kind ${EntityKind.Belt}`);
+    }
     return {
       id,
       x: this.posX[id],
@@ -849,8 +893,36 @@ export class FactorySimulator {
     };
   }
 
-  entityAt(x: number, y: number): number {
-    return this.grid.get(packCoord(x, y)) ?? -1;
+  entityAt(x: number, y: number, layer: Layer = Layer.Ground): number {
+    return this.grid.get(packCoord(x, y, layer)) ?? -1;
+  }
+
+  canPlace(x: number, y: number, layer: Layer = Layer.Ground): boolean {
+    return !this.grid.has(packCoord(x, y, layer));
+  }
+
+  validatePlacement(x: number, y: number, layer: Layer = Layer.Ground): { ok: boolean; reason: string } {
+    if (!Number.isInteger(x) || !Number.isInteger(y)) return { ok: false, reason: 'Placement must snap to the tile grid.' };
+    if (layer !== Layer.Underground && layer !== Layer.Ground && layer !== Layer.Elevated) {
+      return { ok: false, reason: 'Unknown logistics layer.' };
+    }
+    if (!this.canPlace(x, y, layer)) return { ok: false, reason: `Cell ${x},${y} on layer ${layer} is occupied.` };
+    return { ok: true, reason: '' };
+  }
+
+  setSplitterMode(id: number, mode: BalanceMode) {
+    this.assertKind(id, EntityKind.Splitter);
+    this.splitMode[id] = mode;
+  }
+
+  setMergerMode(id: number, mode: BalanceMode) {
+    this.assertKind(id, EntityKind.Merger);
+    this.mergeMode[id] = mode;
+  }
+
+  getLayer(id: number): Layer {
+    if (id < 0 || id >= this.count) return Layer.Ground;
+    return this.layer[id] as Layer;
   }
 
   private readTransportItems(id: number): { item: string; pos: number }[] {
@@ -871,6 +943,7 @@ export class FactorySimulator {
     this.ensureTopology();
     this.tickUndergroundTunnels();
     this.tickBelts();
+    this.tickMergers();
     this.tickSmelters();
     this.tickAssemblers();
     this.tickInserters();
@@ -931,6 +1004,8 @@ export class FactorySimulator {
     }
     const next = this.beltNext[id];
     if (next < 0 || !isTransportKind(this.kind[next])) return false;
+    // Mergers pull from their inputs so round-robin/manifold order stays deterministic.
+    if (this.kind[next] === EntityKind.Merger) return false;
     const item = this.beltItem[id * BELT_SLOTS];
     if (!this.beltCanAccept(next, 0)) return false;
     this.beltInsert(next, item, 0);
@@ -940,6 +1015,18 @@ export class FactorySimulator {
   private trySplitterHandoff(id: number): boolean {
     const item = this.beltItem[id * BELT_SLOTS];
     const base = id * SPLITTER_OUTPUTS;
+    if (this.splitMode[id] === BalanceMode.Manifold) {
+      // Fill the primary forward lane first, then overflow to the sides.
+      const order = [1, 0, 2];
+      for (let i = 0; i < SPLITTER_OUTPUTS; i++) {
+        const dest = this.splitOut[base + order[i]];
+        if (dest < 0 || !isTransportKind(this.kind[dest])) continue;
+        if (!this.beltCanAccept(dest, 0)) continue;
+        this.beltInsert(dest, item, 0);
+        return true;
+      }
+      return false;
+    }
     const start = this.splitCursor[id] % SPLITTER_OUTPUTS;
     for (let i = 0; i < SPLITTER_OUTPUTS; i++) {
       const index = (start + i) % SPLITTER_OUTPUTS;
@@ -951,6 +1038,43 @@ export class FactorySimulator {
       return true;
     }
     return false;
+  }
+
+  private tickMergers() {
+    for (let id = 0; id < this.count; id++) {
+      if (this.kind[id] !== EntityKind.Merger || !this.alive[id]) continue;
+      this.tryMergerPull(id);
+    }
+  }
+
+  private tryMergerPull(id: number) {
+    if (!this.beltCanAccept(id, INSERT_POS) && this.beltCount[id] >= BELT_SLOTS) return;
+    const base = id * SPLITTER_OUTPUTS;
+    if (this.mergeMode[id] === BalanceMode.Manifold) {
+      const order = [1, 0, 2];
+      for (let i = 0; i < SPLITTER_OUTPUTS; i++) {
+        if (this.pullMergerInput(id, this.mergeIn[base + order[i]])) return;
+      }
+      return;
+    }
+    const start = this.mergeCursor[id] % SPLITTER_OUTPUTS;
+    for (let i = 0; i < SPLITTER_OUTPUTS; i++) {
+      const index = (start + i) % SPLITTER_OUTPUTS;
+      if (this.pullMergerInput(id, this.mergeIn[base + index])) {
+        this.mergeCursor[id] = (index + 1) % SPLITTER_OUTPUTS;
+        return;
+      }
+    }
+  }
+
+  private pullMergerInput(id: number, src: number): boolean {
+    if (src < 0 || !isTransportKind(this.kind[src])) return false;
+    if (!this.beltCanAccept(id, INSERT_POS)) return false;
+    const item = this.beltExtract(src, ItemId.None);
+    if (item === ItemId.None) return false;
+    this.beltInsert(id, item, INSERT_POS);
+    this.wakeBelt(src);
+    return true;
   }
 
   private tryTunnelEnter(id: number): boolean {
@@ -1662,11 +1786,13 @@ export class FactorySimulator {
     for (let id = 0; id < this.count; id++) {
       if (!this.alive[id]) continue;
       const facing = this.dir[id];
+      const layer = this.layer[id];
       const nx = this.posX[id] + DX[facing];
       const ny = this.posY[id] + DY[facing];
-      const ahead = this.grid.get(packCoord(nx, ny)) ?? -1;
-      if (this.kind[id] === EntityKind.Belt) {
+      const ahead = this.grid.get(packCoord(nx, ny, layer)) ?? -1;
+      if (this.kind[id] === EntityKind.Belt || this.kind[id] === EntityKind.Merger) {
         this.beltNext[id] = ahead >= 0 && isTransportKind(this.kind[ahead]) ? ahead : -1;
+        if (this.kind[id] === EntityKind.Merger) this.bindMergerInputs(id);
       } else if (this.kind[id] === EntityKind.Splitter) {
         this.bindSplitterOutputs(id);
       } else if (this.kind[id] === EntityKind.UndergroundBelt) {
@@ -1680,7 +1806,7 @@ export class FactorySimulator {
         const px = this.posX[id] + DX[back];
         const py = this.posY[id] + DY[back];
         this.insDrop[id] = ahead;
-        this.insPickup[id] = this.grid.get(packCoord(px, py)) ?? -1;
+        this.insPickup[id] = this.grid.get(packCoord(px, py, layer)) ?? -1;
       }
     }
     this.rebuildBeltOrder();
@@ -1709,13 +1835,29 @@ export class FactorySimulator {
       const d = dirs[i];
       const tx = this.posX[id] + DX[d];
       const ty = this.posY[id] + DY[d];
-      const neighbor = this.grid.get(packCoord(tx, ty)) ?? -1;
+      const neighbor = this.grid.get(packCoord(tx, ty, this.layer[id])) ?? -1;
       this.splitOut[base + i] = neighbor >= 0 && isTransportKind(this.kind[neighbor]) ? neighbor : -1;
     }
     this.beltNext[id] = this.splitOut[base + 1];
   }
 
+  private bindMergerInputs(id: number) {
+    const facing = this.dir[id];
+    const dirs = [leftOf(facing), opposite(facing), rightOf(facing)];
+    const base = id * SPLITTER_OUTPUTS;
+    for (let i = 0; i < SPLITTER_OUTPUTS; i++) {
+      const d = dirs[i];
+      const tx = this.posX[id] + DX[d];
+      const ty = this.posY[id] + DY[d];
+      const neighbor = this.grid.get(packCoord(tx, ty, this.layer[id])) ?? -1;
+      this.mergeIn[base + i] = neighbor >= 0 && isTransportKind(this.kind[neighbor]) ? neighbor : -1;
+    }
+  }
+
   private pairUndergrounds() {
+    this.grid.forEach((id, key) => {
+      if (id < 0) this.grid.delete(key);
+    });
     for (let id = 0; id < this.count; id++) {
       if (this.kind[id] !== EntityKind.UndergroundBelt) continue;
       this.ugPair[id] = -1;
@@ -1724,19 +1866,27 @@ export class FactorySimulator {
     for (let id = 0; id < this.count; id++) {
       if (this.kind[id] !== EntityKind.UndergroundBelt || this.ugRole[id] !== UndergroundRole.In) continue;
       const facing = this.dir[id];
+      const layer = this.layer[id];
       for (let dist = 1; dist <= this.undergroundMaxSpan + 1; dist++) {
         const tx = this.posX[id] + DX[facing] * dist;
         const ty = this.posY[id] + DY[facing] * dist;
-        const other = this.grid.get(packCoord(tx, ty)) ?? -1;
+        const other = this.grid.get(packCoord(tx, ty, layer)) ?? -1;
         if (other < 0) continue;
         if (this.kind[other] !== EntityKind.UndergroundBelt) continue;
         if (this.ugRole[other] !== UndergroundRole.Out) continue;
         if (this.dir[other] !== facing) continue;
+        if (this.layer[other] !== layer) continue;
         if (this.ugPair[other] >= 0) continue;
         this.ugPair[id] = other;
         this.ugPair[other] = id;
         this.ugSpan[id] = dist - 1;
         this.ugSpan[other] = dist - 1;
+        for (let step = 1; step < dist; step++) {
+          const mx = this.posX[id] + DX[facing] * step;
+          const my = this.posY[id] + DY[facing] * step;
+          const tunnelKey = packCoord(mx, my, Layer.Underground);
+          if (!this.grid.has(tunnelKey)) this.grid.set(tunnelKey, -2);
+        }
         break;
       }
     }
@@ -1877,8 +2027,8 @@ export class FactorySimulator {
     else if (kind === EntityKind.Assembler) this.wakeAssembler(id);
   }
 
-  private alloc(kind: EntityKind, x: number, y: number, dir: Dir): number {
-    const key = packCoord(x, y);
+  private alloc(kind: EntityKind, x: number, y: number, dir: Dir, layer: Layer = Layer.Ground): number {
+    const key = packCoord(x, y, layer);
     if (this.grid.has(key)) {
       throw new Error(`Cell ${x},${y} is occupied`);
     }
@@ -1888,6 +2038,7 @@ export class FactorySimulator {
     this.posX[id] = x;
     this.posY[id] = y;
     this.dir[id] = dir;
+    this.layer[id] = layer;
     this.alive[id] = 1;
     this.grid.set(key, id);
     return id;
@@ -1915,6 +2066,7 @@ export class FactorySimulator {
     this.posX = growI16(this.posX, cap);
     this.posY = growI16(this.posY, cap);
     this.dir = growU8(this.dir, cap);
+    this.layer = growU8(this.layer, cap);
     this.alive = growU8(this.alive, cap);
 
     this.beltCount = growU8(this.beltCount, cap);
@@ -1956,6 +2108,10 @@ export class FactorySimulator {
 
     this.splitOut = growI32(this.splitOut, cap * SPLITTER_OUTPUTS, -1);
     this.splitCursor = growU8(this.splitCursor, cap);
+    this.splitMode = growU8(this.splitMode, cap);
+    this.mergeIn = growI32(this.mergeIn, cap * SPLITTER_OUTPUTS, -1);
+    this.mergeCursor = growU8(this.mergeCursor, cap);
+    this.mergeMode = growU8(this.mergeMode, cap);
 
     this.ugRole = growU8(this.ugRole, cap);
     this.ugPair = growI32(this.ugPair, cap, -1);

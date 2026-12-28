@@ -25,19 +25,27 @@ export { createFactoryProjection, type FactoryProjection, type ProjectionMode } 
 
 const FACTORY_DEPTH = 6;
 const CULL_MARGIN_TILES = 2;
+const MACHINE_POOL = 2048;
+const ITEM_POOL = 4096;
+const ARM_POOL = 1024;
+const EFFECT_POOL = 2048;
 
 export class FactoryRenderer {
   private tileSize: number;
   private projection: FactoryProjection;
-  private machines: Phaser.GameObjects.Image[] = [];
-  private items: Phaser.GameObjects.Image[] = [];
-  private arms: Phaser.GameObjects.Image[] = [];
-  private overlays: Phaser.GameObjects.Image[] = [];
+  private machines: Phaser.GameObjects.Group;
+  private items: Phaser.GameObjects.Group;
+  private arms: Phaser.GameObjects.Group;
+  private effects: Phaser.GameObjects.Group;
   private visibleIds: Int32Array = new Int32Array(64);
+  private liveMachines: Phaser.GameObjects.Image[] = [];
+  private liveItems: Phaser.GameObjects.Image[] = [];
+  private liveArms: Phaser.GameObjects.Image[] = [];
+  private liveEffects: Phaser.GameObjects.Image[] = [];
   private machineUsed = 0;
   private itemUsed = 0;
   private armUsed = 0;
-  private overlayUsed = 0;
+  private effectUsed = 0;
 
   constructor(
     private scene: Phaser.Scene,
@@ -48,6 +56,18 @@ export class FactoryRenderer {
     this.tileSize = tileSize;
     this.projection = createFactoryProjection(mode, tileSize);
     ensureFactoryAtlas(scene);
+    this.machines = this.createPool(MACHINE_POOL);
+    this.items = this.createPool(ITEM_POOL);
+    this.arms = this.createPool(ARM_POOL);
+    this.effects = this.createPool(EFFECT_POOL);
+    this.prewarm(this.machines, MACHINE_POOL);
+    this.prewarm(this.items, ITEM_POOL);
+    this.prewarm(this.arms, ARM_POOL);
+    this.prewarm(this.effects, EFFECT_POOL);
+    this.liveMachines = new Array(MACHINE_POOL);
+    this.liveItems = new Array(ITEM_POOL);
+    this.liveArms = new Array(ARM_POOL);
+    this.liveEffects = new Array(EFFECT_POOL);
   }
 
   sync() {
@@ -61,10 +81,11 @@ export class FactoryRenderer {
     const time = this.scene.time.now;
     const anim = Math.floor(time / 90) & 3;
 
+    this.releaseLive();
     this.machineUsed = 0;
     this.itemUsed = 0;
     this.armUsed = 0;
-    this.overlayUsed = 0;
+    this.effectUsed = 0;
 
     let visible = 0;
     this.ensureVisibleCapacity(state.count);
@@ -77,23 +98,38 @@ export class FactoryRenderer {
     this.sortVisible(state, visible);
 
     for (let i = 0; i < visible; i++) {
-      this.drawEntity(state, this.visibleIds[i], anim);
+      this.drawEntity(state, this.visibleIds[i], anim, time);
     }
-
-    this.hideUnused(this.machines, this.machineUsed);
-    this.hideUnused(this.items, this.itemUsed);
-    this.hideUnused(this.arms, this.armUsed);
-    this.hideUnused(this.overlays, this.overlayUsed);
   }
 
   destroy() {
-    this.destroyPool(this.machines);
-    this.destroyPool(this.items);
-    this.destroyPool(this.arms);
-    this.destroyPool(this.overlays);
+    this.releaseLive();
+    this.machines.destroy(true);
+    this.items.destroy(true);
+    this.arms.destroy(true);
+    this.effects.destroy(true);
   }
 
-  private drawEntity(state: FactoryRenderState, id: number, anim: number) {
+  private createPool(maxSize: number): Phaser.GameObjects.Group {
+    return this.scene.add.group({
+      classType: Phaser.GameObjects.Image,
+      maxSize,
+      runChildUpdate: false,
+    });
+  }
+
+  private prewarm(group: Phaser.GameObjects.Group, count: number) {
+    const n = Math.min(count, group.maxSize);
+    for (let i = 0; i < n; i++) {
+      const sprite = this.scene.add.image(0, 0, FACTORY_ATLAS_KEY);
+      this.resetSprite(sprite);
+      sprite.setActive(false);
+      sprite.setVisible(false);
+      group.add(sprite);
+    }
+  }
+
+  private drawEntity(state: FactoryRenderState, id: number, anim: number, time: number) {
     const kind = state.kind[id];
     const tileX = state.posX[id];
     const tileY = state.posY[id];
@@ -101,46 +137,61 @@ export class FactoryRenderer {
     const sx = tileScreenX(this.projection, tileX, tileY);
     const sy = tileScreenY(this.projection, tileX, tileY);
     const px = this.projection.mode === 'isometric' ? sx : sx + this.tileSize / 2;
-    const py = this.projection.mode === 'isometric' ? sy + this.projection.tileHeight / 2 : sy + this.tileSize / 2;
-    const depth = FACTORY_DEPTH + this.projection.depth(tileX, tileY) * 0.01;
+    let py = this.projection.mode === 'isometric' ? sy + this.projection.tileHeight / 2 : sy + this.tileSize / 2;
+    const layer = state.layer[id];
+    const depth = FACTORY_DEPTH + layer * 0.2 + this.projection.depth(tileX, tileY) * 0.01;
+    if (layer === 2) py -= 2;
+    else if (layer === 0) py += 2;
 
     if (kind === EntityKind.Belt) {
       const stalled = state.beltStalled[id] === 1;
-      this.place(this.nextMachine(), AtlasFrame.belt(dir, stalled ? 0 : anim, stalled), px, py, depth);
+      this.place(this.acquireMachine(), AtlasFrame.belt(dir, stalled ? 0 : anim, stalled), px, py, depth);
       this.drawBeltItems(state, id, dir, sx, sy, depth + 0.002);
       return;
     }
-    if (kind === EntityKind.Splitter) {
+    if (kind === EntityKind.Splitter || kind === EntityKind.Merger) {
       const stalled = state.beltStalled[id] === 1;
-      this.place(this.nextMachine(), AtlasFrame.splitter(dir, stalled), px, py, depth);
+      this.place(this.acquireMachine(), AtlasFrame.splitter(dir, stalled), px, py, depth);
       this.drawBeltItems(state, id, dir, sx, sy, depth + 0.002);
       return;
     }
     if (kind === EntityKind.UndergroundBelt) {
       const inbound = state.ugRole[id] === UndergroundRole.In;
-      this.place(this.nextMachine(), AtlasFrame.underground(dir, inbound), px, py, depth);
+      this.place(this.acquireMachine(), AtlasFrame.underground(dir, inbound), px, py, depth);
       this.drawBeltItems(state, id, dir, sx, sy, depth + 0.002);
       return;
     }
     if (kind === EntityKind.Smelter) {
       const hot = state.smeltBurn[id] > 0 || state.smeltHeat[id] > 80;
       const work = state.smeltProgress[id] > 0;
-      this.place(this.nextMachine(), AtlasFrame.smelter(work ? 'work' : hot ? 'hot' : 'idle'), px, py, depth);
-      if (hot || work) this.place(this.nextOverlay(), AtlasFrame.overlay('molten'), px, py, depth + 0.002);
+      this.place(this.acquireMachine(), AtlasFrame.smelter(work ? 'work' : hot ? 'hot' : 'idle'), px, py, depth);
+      if (hot || work) {
+        const glow = this.acquireEffect();
+        this.place(glow, AtlasFrame.overlay('molten'), px, py, depth + 0.002);
+        if (glow) glow.setAlpha(0.55 + 0.35 * Math.sin(time / 140));
+        const spark = this.acquireEffect();
+        this.place(spark, AtlasFrame.overlay('spark'), px, py - 2, depth + 0.003);
+        if (spark) spark.setAlpha(0.4 + 0.4 * Math.sin(time / 90));
+      }
+      if (work) {
+        const smoke = this.acquireEffect();
+        this.place(smoke, AtlasFrame.overlay('smoke'), px, py - 6, depth + 0.003);
+        if (smoke) smoke.setAlpha(0.45);
+      }
       if (state.smeltProgress[id] > 0) this.placeBar(px, py - this.tileSize / 2 + 3, state.smeltProgress[id], depth + 0.003);
       const cargo = state.smeltOutCount[id] > 0 ? state.smeltOut[id] : state.smeltInCount[id] > 0 ? state.smeltIn[id] : 0;
-      if (cargo) this.place(this.nextItem(), AtlasFrame.item(cargo), px, py + 3, depth + 0.003);
+      if (cargo) this.place(this.acquireItem(), AtlasFrame.item(cargo), px, py + 3, depth + 0.003);
       return;
     }
     if (kind === EntityKind.Inserter) {
-      this.place(this.nextMachine(), AtlasFrame.inserter, px, py, depth);
-      const arm = this.nextArm();
+      this.place(this.acquireMachine(), AtlasFrame.inserter, px, py, depth);
+      const arm = this.acquireArm();
       this.place(arm, AtlasFrame.arm, px, py, depth + 0.002);
-      arm.setRotation(this.inserterAngle(state, id));
-      if (state.insHeldCount[id] > 0) {
+      if (arm) arm.setRotation(this.inserterAngle(state, id));
+      if (state.insHeldCount[id] > 0 && arm) {
         const angle = arm.rotation;
         this.place(
-          this.nextItem(),
+          this.acquireItem(),
           AtlasFrame.item(state.insHeld[id]),
           px + Math.cos(angle) * this.tileSize * 0.42,
           py + Math.sin(angle) * this.tileSize * 0.42,
@@ -151,17 +202,22 @@ export class FactoryRenderer {
     }
     if (kind === EntityKind.Container) {
       const filled = this.containerFilled(state, id);
-      this.place(this.nextMachine(), AtlasFrame.container(filled), px, py, depth);
+      this.place(this.acquireMachine(), AtlasFrame.container(filled), px, py, depth);
       const item = this.firstChestItem(state, id);
-      if (item) this.place(this.nextItem(), AtlasFrame.item(item), px, py + 2, depth + 0.002);
+      if (item) this.place(this.acquireItem(), AtlasFrame.item(item), px, py + 2, depth + 0.002);
       return;
     }
     if (kind === EntityKind.Assembler) {
       const active = state.asmPowered[id] === 1 && (state.asmBurn[id] > 0 || state.asmProgress[id] > 0);
-      this.place(this.nextMachine(), AtlasFrame.assembler(active), px, py, depth);
+      this.place(this.acquireMachine(), AtlasFrame.assembler(active), px, py, depth);
+      if (active) {
+        const pulse = this.acquireEffect();
+        this.place(pulse, AtlasFrame.overlay('pulse'), px, py, depth + 0.002);
+        if (pulse) pulse.setAlpha(0.35 + 0.35 * Math.sin(time / 110));
+      }
       if (state.asmProgress[id] > 0) this.placeBar(px, py + this.tileSize / 2 - 4, state.asmProgress[id], depth + 0.002);
       const cargo = state.asmOutCount[id] > 0 ? state.asmOut[id] : this.firstAsmItem(state, id);
-      if (cargo) this.place(this.nextItem(), AtlasFrame.item(cargo), px, py + 1, depth + 0.003);
+      if (cargo) this.place(this.acquireItem(), AtlasFrame.item(cargo), px, py + 1, depth + 0.003);
     }
   }
 
@@ -180,7 +236,7 @@ export class FactoryRenderer {
       else if (dir === Dir.West) ix = sx + size - 4 - t * (size - 8);
       else if (dir === Dir.South) iy = sy + 4 + t * (size - 8);
       else iy = sy + size - 4 - t * (size - 8);
-      this.place(this.nextItem(), AtlasFrame.item(state.beltItem[base + s]), ix, iy, depth);
+      this.place(this.acquireItem(), AtlasFrame.item(state.beltItem[base + s]), ix, iy, depth);
     }
   }
 
@@ -220,54 +276,74 @@ export class FactoryRenderer {
   }
 
   private placeBar(x: number, y: number, progress: number, depth: number) {
-    const bar = this.nextOverlay();
+    const bar = this.acquireEffect();
     this.place(bar, AtlasFrame.overlay('bar'), x, y, depth);
-    bar.setScale(Math.max(0.08, Math.min(1, progress)), 1);
+    if (bar) bar.setScale(Math.max(0.08, Math.min(1, progress)), 1);
   }
 
-  private place(sprite: Phaser.GameObjects.Image, frame: string, x: number, y: number, depth: number) {
-    sprite.setTexture(FACTORY_ATLAS_KEY, frame);
-    sprite.setPosition(x, y);
-    sprite.setDepth(depth);
-    sprite.setVisible(true);
-    sprite.setActive(true);
-    sprite.setScale(1);
-    if (sprite.rotation !== 0 && frame !== AtlasFrame.arm) sprite.setRotation(0);
+  private acquireMachine() {
+    const sprite = this.machines.getFirstDead(false) as Phaser.GameObjects.Image | null;
+    if (!sprite) return null;
+    this.liveMachines[this.machineUsed++] = sprite;
+    return sprite;
   }
-
-  private nextMachine() {
-    return this.nextSprite(this.machines, this.machineUsed++);
+  private acquireItem() {
+    const sprite = this.items.getFirstDead(false) as Phaser.GameObjects.Image | null;
+    if (!sprite) return null;
+    this.liveItems[this.itemUsed++] = sprite;
+    return sprite;
   }
-  private nextItem() {
-    return this.nextSprite(this.items, this.itemUsed++);
+  private acquireArm() {
+    const sprite = this.arms.getFirstDead(false) as Phaser.GameObjects.Image | null;
+    if (!sprite) return null;
+    this.liveArms[this.armUsed++] = sprite;
+    return sprite;
   }
-  private nextArm() {
-    return this.nextSprite(this.arms, this.armUsed++);
-  }
-  private nextOverlay() {
-    return this.nextSprite(this.overlays, this.overlayUsed++);
-  }
-
-  private nextSprite(pool: Phaser.GameObjects.Image[], index: number): Phaser.GameObjects.Image {
-    let sprite = pool[index];
-    if (!sprite) {
-      sprite = this.scene.add.image(0, 0, FACTORY_ATLAS_KEY);
-      sprite.setOrigin(0.5, 0.5);
-      pool[index] = sprite;
-    }
+  private acquireEffect() {
+    const sprite = this.effects.getFirstDead(false) as Phaser.GameObjects.Image | null;
+    if (!sprite) return null;
+    this.liveEffects[this.effectUsed++] = sprite;
     return sprite;
   }
 
-  private hideUnused(pool: Phaser.GameObjects.Image[], used: number) {
-    for (let i = used; i < pool.length; i++) {
-      pool[i].setVisible(false);
-      pool[i].setActive(false);
-    }
+  private place(sprite: Phaser.GameObjects.Image | null, frame: string, x: number, y: number, depth: number) {
+    if (!sprite) return;
+    this.resetSprite(sprite);
+    sprite.setTexture(FACTORY_ATLAS_KEY, frame);
+    sprite.setPosition(x, y);
+    sprite.setDepth(depth);
+    sprite.setActive(true);
+    sprite.setVisible(true);
   }
 
-  private destroyPool(pool: Phaser.GameObjects.Image[]) {
-    for (let i = 0; i < pool.length; i++) pool[i].destroy();
-    pool.length = 0;
+  private resetSprite(sprite: Phaser.GameObjects.Image) {
+    sprite.setTexture(FACTORY_ATLAS_KEY);
+    sprite.setOrigin(0.5, 0.5);
+    sprite.setPosition(0, 0);
+    sprite.setScale(1);
+    sprite.setRotation(0);
+    sprite.setAlpha(1);
+    sprite.clearTint();
+    sprite.setDepth(FACTORY_DEPTH);
+    sprite.setFlip(false, false);
+  }
+
+  private releaseLive() {
+    this.releaseList(this.liveMachines, this.machineUsed);
+    this.releaseList(this.liveItems, this.itemUsed);
+    this.releaseList(this.liveArms, this.armUsed);
+    this.releaseList(this.liveEffects, this.effectUsed);
+  }
+
+  private releaseList(list: Phaser.GameObjects.Image[], used: number) {
+    for (let i = 0; i < used; i++) {
+      const sprite = list[i];
+      if (!sprite) continue;
+      this.resetSprite(sprite);
+      sprite.setActive(false);
+      sprite.setVisible(false);
+      list[i] = sprite;
+    }
   }
 
   private ensureVisibleCapacity(count: number) {
@@ -278,14 +354,13 @@ export class FactoryRenderer {
   }
 
   private sortVisible(state: FactoryRenderState, count: number) {
-    // Insertion sort is allocation-free and cheap for a camera-sized visible set.
     for (let i = 1; i < count; i++) {
       const id = this.visibleIds[i];
-      const depth = this.projection.depth(state.posX[id], state.posY[id]);
+      const depth = state.layer[id] * 1000 + this.projection.depth(state.posX[id], state.posY[id]);
       let j = i - 1;
       while (j >= 0) {
         const other = this.visibleIds[j];
-        const otherDepth = this.projection.depth(state.posX[other], state.posY[other]);
+        const otherDepth = state.layer[other] * 1000 + this.projection.depth(state.posX[other], state.posY[other]);
         if (otherDepth < depth || (otherDepth === depth && state.posX[other] <= state.posX[id])) break;
         this.visibleIds[j + 1] = other;
         j--;
