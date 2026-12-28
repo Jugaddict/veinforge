@@ -35,8 +35,20 @@ export class GameScene extends Phaser.Scene {
   private hudFactory?: Phaser.GameObjects.Text;
   private movementHud?: Phaser.GameObjects.Text;
   private interactKey?: Phaser.Input.Keyboard.Key;
+  private interactSpaceKey?: Phaser.Input.Keyboard.Key;
   private regenKey?: Phaser.Input.Keyboard.Key;
   private seedPromptKey?: Phaser.Input.Keyboard.Key;
+  private lookAheadX = 0;
+  private lookAheadY = 0;
+  private lastHudMode = '';
+  private lastHudFacing = '';
+  private lastHudSpeed = Number.NaN;
+  private lastHudVx = Number.NaN;
+  private lastHudVy = Number.NaN;
+  private lastHudWater = '';
+  private lastHudRough = '';
+  private lastHudCrouch = '';
+  private lastPrompt = '';
 
   constructor() { super('GameScene'); }
 
@@ -57,8 +69,10 @@ export class GameScene extends Phaser.Scene {
     const size = this.world.getWorldSize();
 
     this.physics.world.setBounds(0, 0, size.width, size.height);
+    this.physics.world.gravity.x = 0;
     this.physics.world.gravity.y = 0;
     this.cameras.main.setBounds(0, 0, size.width, size.height);
+    this.cameras.main.setRoundPixels(true);
     this.cameras.main.setBackgroundColor(0x6f8f78);
 
     this.add.rectangle(175, 112, 350, 224, 0x101418, 0.55).setScrollFactor(0).setDepth(19);
@@ -138,7 +152,7 @@ export class GameScene extends Phaser.Scene {
     }).setScrollFactor(0).setDepth(20);
     this.hudInventory = this.add.text(430, 48, '', { color: '#f4f0e6', fontSize: '12px' }).setScrollFactor(0).setDepth(20);
     this.hudPrompt = this.add.text(430, 68, '', { color: '#ffe08a', fontSize: '12px' }).setScrollFactor(0).setDepth(20);
-    this.hudStatus = this.add.text(430, 88, 'E mine/salvage · N new seed · P enter seed', {
+    this.hudStatus = this.add.text(430, 88, 'E/Space mine/salvage · N new seed · P enter seed', {
       color: '#f4f0e6',
       fontSize: '12px',
       wordWrap: { width: 350 }
@@ -157,9 +171,7 @@ export class GameScene extends Phaser.Scene {
 
     this.movement = new MovementController(this, spawn.x, spawn.y);
     this.bindMovementToWorld();
-    const player = this.movement.getPlayer();
-    this.cameras.main.startFollow(player, true, 0.14, 0.14);
-    this.cameras.main.setFollowOffset(0, 0);
+    this.attachCameraFollow(spawn.x, spawn.y);
 
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.teardownWorld());
 
@@ -167,8 +179,12 @@ export class GameScene extends Phaser.Scene {
     this.events.on('world-salvage', (salvage: SalvageResult) => this.applySalvage(salvage));
 
     this.interactKey = this.input.keyboard?.addKey(Phaser.Input.Keyboard.KeyCodes.E);
+    this.interactSpaceKey = this.input.keyboard?.addKey(Phaser.Input.Keyboard.KeyCodes.SPACE);
     this.regenKey = this.input.keyboard?.addKey(Phaser.Input.Keyboard.KeyCodes.N);
     this.seedPromptKey = this.input.keyboard?.addKey(Phaser.Input.Keyboard.KeyCodes.P);
+    this.input.keyboard?.addCapture('W,A,S,D,SPACE,E,N,P,UP,DOWN,LEFT,RIGHT');
+    this.input.dragDistanceThreshold = 8;
+    this.input.dragTimeThreshold = 150;
 
     this.refreshWorldHud(worldData.seedLabel);
     this.refreshMovementHud();
@@ -185,10 +201,17 @@ export class GameScene extends Phaser.Scene {
     const player = this.movement?.getPlayer();
     if (player && this.world) {
       const nearby = this.world.getNearbyInteractable(player.x, player.y);
-      this.hudPrompt?.setText(nearby ? `E: ${nearby.label}` : '');
+      const prompt = nearby ? `E: ${nearby.label}` : '';
+      if (prompt !== this.lastPrompt) {
+        this.lastPrompt = prompt;
+        this.hudPrompt?.setText(prompt);
+      }
     }
 
-    if (this.interactKey && Phaser.Input.Keyboard.JustDown(this.interactKey) && player && this.world) {
+    const interactPressed =
+      (this.interactKey && Phaser.Input.Keyboard.JustDown(this.interactKey)) ||
+      (this.interactSpaceKey && Phaser.Input.Keyboard.JustDown(this.interactSpaceKey));
+    if (interactPressed && player && this.world) {
       const outcome = this.world.interactNearest(player.x, player.y);
       if (outcome && 'nodeId' in outcome) this.applyHarvest(outcome);
       else if (outcome) this.applySalvage(outcome);
@@ -214,14 +237,30 @@ export class GameScene extends Phaser.Scene {
   private bindMovementToWorld() {
     if (!this.movement || !this.world) return;
     this.movement.bindWorld({ terrain: this.world });
+    const size = this.world.getWorldSize();
+    this.cameras.main.setBounds(0, 0, size.width, size.height);
+  }
+
+  private attachCameraFollow(x: number, y: number) {
+    if (!this.movement) return;
+    const player = this.movement.getPlayer();
+    this.lookAheadX = 0;
+    this.lookAheadY = 0;
+    this.cameras.main.stopFollow();
+    this.cameras.main.centerOn(x, y);
+    this.cameras.main.startFollow(player, true, 0.14, 0.14);
+    this.cameras.main.setFollowOffset(0, 0);
+    this.cameras.main.setDeadzone(0, 0);
   }
 
   private updateCameraLookAhead() {
     if (!this.movement) return;
     const state = this.movement.getState();
-    const lookX = Phaser.Math.Clamp(state.vx * 0.16, -56, 56);
-    const lookY = Phaser.Math.Clamp(state.vy * 0.16, -40, 40);
-    this.cameras.main.setFollowOffset(-lookX, -lookY);
+    const targetX = Phaser.Math.Clamp(state.vx * 0.16, -56, 56);
+    const targetY = Phaser.Math.Clamp(state.vy * 0.16, -40, 40);
+    this.lookAheadX += (targetX - this.lookAheadX) * 0.18;
+    this.lookAheadY += (targetY - this.lookAheadY) * 0.18;
+    this.cameras.main.setFollowOffset(-this.lookAheadX, -this.lookAheadY);
   }
 
   private regenerateWorld(seed: SeedInput) {
@@ -232,14 +271,14 @@ export class GameScene extends Phaser.Scene {
 
     const size = this.world.getWorldSize();
     this.physics.world.setBounds(0, 0, size.width, size.height);
+    this.physics.world.gravity.x = 0;
     this.physics.world.gravity.y = 0;
     this.cameras.main.setBounds(0, 0, size.width, size.height);
 
     const spawn = this.world.getSpawnPoint();
     this.movement.respawn(spawn.x, spawn.y);
     this.bindMovementToWorld();
-    this.cameras.main.startFollow(this.movement.getPlayer(), true, 0.14, 0.14);
-    this.cameras.main.setFollowOffset(0, 0);
+    this.attachCameraFollow(spawn.x, spawn.y);
 
     this.factory = new FactorySimulator();
     const sample = placeSampleFactory(this.factory, worldData);
@@ -248,8 +287,11 @@ export class GameScene extends Phaser.Scene {
     this.hudFactory?.setText(sample.message);
 
     this.inventory = { copper: 0, tin: 0, wood: 0 };
-    this.hudStatus?.setText('E mine/salvage · N new seed · P enter seed');
+    this.lastPrompt = '';
+    this.hudPrompt?.setText('');
+    this.hudStatus?.setText('E/Space mine/salvage · N new seed · P enter seed');
     this.refreshWorldHud(worldData.seedLabel);
+    this.refreshMovementHud();
   }
 
   private teardownWorld() {
@@ -301,12 +343,36 @@ export class GameScene extends Phaser.Scene {
     if (!this.movementHud || !this.movement) return;
     const state = this.movement.getState();
     const contacts = this.movement.getContacts();
-    const speed = Math.hypot(state.vx, state.vy);
+    const mode = state.mode.toUpperCase();
+    const facing = state.facing.toUpperCase();
+    const speed = Math.round(Math.hypot(state.vx, state.vy));
+    const vx = Math.round(state.vx);
+    const vy = Math.round(state.vy);
+    const water = contacts.inWater ? 'Y' : 'N';
+    const rough = contacts.roughTerrain ? 'Y' : 'N';
+    const crouch = state.crouching ? 'Y' : 'N';
+    if (
+      mode === this.lastHudMode &&
+      facing === this.lastHudFacing &&
+      speed === this.lastHudSpeed &&
+      vx === this.lastHudVx &&
+      vy === this.lastHudVy &&
+      water === this.lastHudWater &&
+      rough === this.lastHudRough &&
+      crouch === this.lastHudCrouch
+    ) {
+      return;
+    }
+    this.lastHudMode = mode;
+    this.lastHudFacing = facing;
+    this.lastHudSpeed = speed;
+    this.lastHudVx = vx;
+    this.lastHudVy = vy;
+    this.lastHudWater = water;
+    this.lastHudRough = rough;
+    this.lastHudCrouch = crouch;
     this.movementHud.setText(
-      `RIG ${state.mode.toUpperCase()}  FACE ${state.facing.toUpperCase()}  ` +
-        `SPD ${speed.toFixed(0)}  VX ${state.vx.toFixed(0)}  VY ${state.vy.toFixed(0)}  ` +
-        `H2O ${contacts.inWater ? 'Y' : 'N'}  RG ${contacts.roughTerrain ? 'Y' : 'N'}  ` +
-        `CRH ${state.crouching ? 'Y' : 'N'}`
+      `RIG ${mode}  FACE ${facing}  SPD ${speed}  VX ${vx}  VY ${vy}  H2O ${water}  RG ${rough}  CRH ${crouch}`
     );
   }
 }

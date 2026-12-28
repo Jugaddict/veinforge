@@ -2,12 +2,22 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   DEFAULT_MOVEMENT_CONFIG,
+  MAX_DELTA_MS,
+  clampDeltaMs,
+  createMovePose,
+  createMovementContacts,
+  createMovementInput,
   createMovementState,
+  createMovementStepResult,
   normalizeMove,
+  resolveFreeRoamMove,
   stepMovement,
+  writeMovementContacts,
+  writeMovementInput,
   type MovementContacts,
   type MovementInput,
   type MovementState,
+  type SolidSampler,
 } from './movementSim.ts';
 
 const cfg = DEFAULT_MOVEMENT_CONFIG;
@@ -130,5 +140,81 @@ describe('movementSim free-roam', () => {
     ).state;
     assert.equal(blocked.vx, 0);
     assert.ok(blocked.vy > 0);
+  });
+});
+
+function rectSampler(x0: number, y0: number, x1: number, y1: number): SolidSampler {
+  return {
+    isSolidAt(x: number, y: number) {
+      return x >= x0 && x < x1 && y >= y0 && y < y1;
+    },
+  };
+}
+
+describe('movementSim collision and buffers', () => {
+  it('slides along a wall by zeroing only the collided axis', () => {
+    const pose = createMovePose(112, 80);
+    pose.vx = 180;
+    pose.vy = 90;
+    resolveFreeRoamMove(pose, 0.05, cfg.radius, rectSampler(120, 0, 160, 240), {
+      left: 0,
+      top: 0,
+      right: 400,
+      bottom: 400,
+    });
+    assert.ok(pose.x < 120 - cfg.radius + 1);
+    assert.ok(pose.y > 80);
+    assert.equal(pose.vx, 0);
+    assert.equal(pose.vy, 90);
+  });
+
+  it('nudges around a grazed tile corner instead of snagging dead', () => {
+    const pose = createMovePose(110, 112);
+    pose.vx = 160;
+    pose.vy = 0;
+    resolveFreeRoamMove(pose, 0.05, cfg.radius, rectSampler(120, 120, 160, 160), {
+      left: 0,
+      top: 0,
+      right: 400,
+      bottom: 400,
+    });
+    assert.ok(pose.x > 110);
+    assert.ok(pose.y < 112);
+    assert.equal(pose.vx, 160);
+  });
+
+  it('clamps large delta and does not tunnel through a thin wall', () => {
+    assert.equal(clampDeltaMs(400), MAX_DELTA_MS);
+    assert.equal(clampDeltaMs(-12), 0);
+
+    const pose = createMovePose(80, 60);
+    pose.vx = cfg.sprintSpeed;
+    pose.vy = 0;
+    resolveFreeRoamMove(pose, 0.4, cfg.radius, rectSampler(100, 0, 108, 200), {
+      left: 0,
+      top: 0,
+      right: 400,
+      bottom: 400,
+    });
+    assert.ok(pose.x < 100);
+    assert.ok(pose.x > 80);
+    assert.equal(pose.vx, 0);
+  });
+
+  it('reuses step, input, and contact buffers without replacing object identity', () => {
+    const inputBuf = createMovementInput();
+    const contactBuf = createMovementContacts();
+    const out = createMovementStepResult();
+    writeMovementInput(inputBuf, 1, 0, false, false);
+    writeMovementContacts(contactBuf, false, false, false, false, false, false, 40, 40);
+
+    const first = stepMovement(createMovementState(), contactBuf, inputBuf, 16, cfg, out);
+    assert.equal(first, out);
+    assert.equal(first.state, out.state);
+    const vx = out.state.vx;
+    const second = stepMovement(out.state, contactBuf, inputBuf, 16, cfg, out);
+    assert.equal(second, out);
+    assert.equal(second.state, out.state);
+    assert.ok(second.state.vx > vx);
   });
 });
