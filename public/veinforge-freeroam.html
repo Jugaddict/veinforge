@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Veinforge — Free-Roam Prototype</title>
+<style>
+  body { margin:0; background:#1a1a1a; color:#eee; font-family:system-ui,sans-serif; overflow:hidden; }
+  #hud { position:fixed; top:8px; left:8px; background:rgba(0,0,0,0.7); padding:8px 12px; border-radius:6px; font-size:13px; z-index:10; pointer-events:none; }
+  #inv { position:fixed; bottom:8px; left:8px; background:rgba(20,20,20,0.85); padding:8px; border:1px solid #555; border-radius:4px; font-size:12px; }
+  canvas { display:block; }
+</style>
+</head>
+<body>
+<div id="hud">WASD / Arrows — move<br>E — interact / mine<br>Free-roam top-down prototype</div>
+<div id="inv">Inventory: <span id="invtext">empty</span></div>
+<canvas id="c"></canvas>
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+let W = canvas.width = innerWidth, H = canvas.height = innerHeight;
+addEventListener('resize', () => { W = canvas.width = innerWidth; H = canvas.height = innerHeight; });
+
+const TILE = 32;
+const WORLD = 80;
+const map = [];
+for (let y = 0; y < WORLD; y++) {
+  map[y] = [];
+  for (let x = 0; x < WORLD; x++) {
+    const n = Math.sin(x*0.15)*Math.cos(y*0.12) + Math.sin(x*0.05+y*0.08);
+    let t = 'grass';
+    if (n > 0.6) t = 'rock';
+    else if (n < -0.5) t = 'dirt';
+    if (Math.abs(x-40)<3 && Math.abs(y-40)<3) t = 'dirt';
+    map[y][x] = t;
+  }
+}
+// veins
+const veins = [];
+function addVein(cx, cy, type, count) {
+  for (let i = 0; i < count; i++) {
+    const x = cx + Math.floor((Math.random()-0.5)*8);
+    const y = cy + Math.floor((Math.random()-0.5)*8);
+    if (x>2 && y>2 && x<WORLD-2 && y<WORLD-2 && map[y][x] !== 'rock')
+      veins.push({x, y, type, amount: 5+Math.floor(Math.random()*8)});
+  }
+}
+addVein(35,35,'copper',6);
+addVein(48,32,'tin',5);
+addVein(28,50,'copper',4);
+addVein(55,48,'tin',4);
+
+const player = { x:40*TILE+16, y:40*TILE+16, vx:0, vy:0, speed:180, acc:900, drag:0.85 };
+const keys = {};
+addEventListener('keydown', e => keys[e.key.toLowerCase()] = true);
+addEventListener('keyup', e => keys[e.key.toLowerCase()] = false);
+
+const inv = { copper:0, tin:0, bronze:0 };
+function updateInv() {
+  document.getElementById('invtext').textContent = 
+    `Cu:${inv.copper}  Sn:${inv.tin}  Bronze:${inv.bronze}`;
+}
+
+function tileAt(px, py) {
+  const tx = Math.floor(px / TILE), ty = Math.floor(py / TILE);
+  if (tx<0||ty<0||tx>=WORLD||ty>=WORLD) return 'rock';
+  return map[ty][tx];
+}
+
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min(0.033, (now-last)/1000);
+  last = now;
+
+  let ax=0, ay=0;
+  if (keys['w']||keys['arrowup']) ay-=1;
+  if (keys['s']||keys['arrowdown']) ay+=1;
+  if (keys['a']||keys['arrowleft']) ax-=1;
+  if (keys['d']||keys['arrowright']) ax+=1;
+  const len = Math.hypot(ax,ay);
+  if (len>0) { ax/=len; ay/=len; }
+  player.vx += ax * player.acc * dt;
+  player.vy += ay * player.acc * dt;
+  player.vx *= Math.pow(player.drag, dt*60);
+  player.vy *= Math.pow(player.drag, dt*60);
+  const sp = Math.hypot(player.vx, player.vy);
+  if (sp > player.speed) { player.vx*=player.speed/sp; player.vy*=player.speed/sp; }
+
+  // collision
+  let nx = player.x + player.vx*dt;
+  let ny = player.y + player.vy*dt;
+  if (tileAt(nx, player.y) !== 'rock') player.x = nx; else player.vx*=-0.3;
+  if (tileAt(player.x, ny) !== 'rock') player.y = ny; else player.vy*=-0.3;
+
+  // interact
+  if (keys['e']) {
+    const tx = Math.floor(player.x/TILE), ty = Math.floor(player.y/TILE);
+    for (let i=veins.length-1;i>=0;i--) {
+      const v = veins[i];
+      if (Math.abs(v.x-tx)<=1 && Math.abs(v.y-ty)<=1 && v.amount>0) {
+        v.amount--;
+        if (v.type==='copper') inv.copper++; else inv.tin++;
+        if (v.amount<=0) veins.splice(i,1);
+        updateInv();
+        if (inv.copper>=2 && inv.tin>=1 && keys['f']) {
+          inv.copper-=2; inv.tin-=1; inv.bronze++;
+          updateInv();
+        }
+        break;
+      }
+    }
+    keys['e']=false;
+  }
+
+  // camera
+  const camX = player.x - W/2;
+  const camY = player.y - H/2;
+
+  // draw
+  ctx.fillStyle = '#2a3a2a';
+  ctx.fillRect(0,0,W,H);
+  const sx = Math.max(0, Math.floor(camX/TILE)-1);
+  const sy = Math.max(0, Math.floor(camY/TILE)-1);
+  const ex = Math.min(WORLD, Math.ceil((camX+W)/TILE)+1);
+  const ey = Math.min(WORLD, Math.ceil((camY+H)/TILE)+1);
+  for (let y=sy; y<ey; y++) {
+    for (let x=sx; x<ex; x++) {
+      const t = map[y][x];
+      ctx.fillStyle = t==='grass' ? '#3d5a3d' : t==='dirt' ? '#6b4e2a' : '#4a4a4a';
+      ctx.fillRect(x*TILE-camX, y*TILE-camY, TILE-1, TILE-1);
+    }
+  }
+  veins.forEach(v => {
+    ctx.fillStyle = v.type==='copper' ? '#c45c26' : '#7a9aaa';
+    ctx.fillRect(v.x*TILE+6-camX, v.y*TILE+6-camY, 20, 20);
+  });
+  ctx.fillStyle = '#e8a030';
+  ctx.beginPath();
+  ctx.arc(player.x-camX, player.y-camY, 10, 0, Math.PI*2);
+  ctx.fill();
+  ctx.strokeStyle='#333'; ctx.lineWidth=2; ctx.stroke();
+
+  requestAnimationFrame(loop);
+}
+updateInv();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
