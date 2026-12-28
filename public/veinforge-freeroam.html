@@ -2,16 +2,16 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<title>Veinforge — Free-Roam Prototype</title>
+<title>Veinforge — Free-Roam Prototype (improved gen)</title>
 <style>
-  body { margin:0; background:#1a1a1a; color:#eee; font-family:system-ui,sans-serif; overflow:hidden; }
-  #hud { position:fixed; top:8px; left:8px; background:rgba(0,0,0,0.7); padding:8px 12px; border-radius:6px; font-size:13px; z-index:10; pointer-events:none; }
-  #inv { position:fixed; bottom:8px; left:8px; background:rgba(20,20,20,0.85); padding:8px; border:1px solid #555; border-radius:4px; font-size:12px; }
-  canvas { display:block; }
+  body { margin:0; background:#111; color:#eee; font-family:system-ui,sans-serif; overflow:hidden; }
+  #hud { position:fixed; top:8px; left:8px; background:rgba(0,0,0,0.75); padding:8px 12px; border-radius:6px; font-size:13px; z-index:10; pointer-events:none; line-height:1.4; }
+  #inv { position:fixed; bottom:8px; left:8px; background:rgba(15,15,15,0.9); padding:8px 12px; border:1px solid #666; border-radius:4px; font-size:12px; }
+  canvas { display:block; image-rendering: pixelated; }
 </style>
 </head>
 <body>
-<div id="hud">WASD / Arrows — move<br>E — interact / mine<br>Free-roam top-down prototype</div>
+<div id="hud">WASD / Arrows — move (momentum)<br>E — mine nearby vein<br>Free-roam top-down · multi-octave noise · biomes</div>
 <div id="inv">Inventory: <span id="invtext">empty</span></div>
 <canvas id="c"></canvas>
 <script>
@@ -21,43 +21,70 @@ let W = canvas.width = innerWidth, H = canvas.height = innerHeight;
 addEventListener('resize', () => { W = canvas.width = innerWidth; H = canvas.height = innerHeight; });
 
 const TILE = 32;
-const WORLD = 80;
+const WORLD = 128;
 const map = [];
-for (let y = 0; y < WORLD; y++) {
-  map[y] = [];
-  for (let x = 0; x < WORLD; x++) {
-    const n = Math.sin(x*0.15)*Math.cos(y*0.12) + Math.sin(x*0.05+y*0.08);
-    let t = 'grass';
-    if (n > 0.6) t = 'rock';
-    else if (n < -0.5) t = 'dirt';
-    if (Math.abs(x-40)<3 && Math.abs(y-40)<3) t = 'dirt';
-    map[y][x] = t;
-  }
-}
-// veins
-const veins = [];
-function addVein(cx, cy, type, count) {
-  for (let i = 0; i < count; i++) {
-    const x = cx + Math.floor((Math.random()-0.5)*8);
-    const y = cy + Math.floor((Math.random()-0.5)*8);
-    if (x>2 && y>2 && x<WORLD-2 && y<WORLD-2 && map[y][x] !== 'rock')
-      veins.push({x, y, type, amount: 5+Math.floor(Math.random()*8)});
-  }
-}
-addVein(35,35,'copper',6);
-addVein(48,32,'tin',5);
-addVein(28,50,'copper',4);
-addVein(55,48,'tin',4);
+const biomes = [];
 
-const player = { x:40*TILE+16, y:40*TILE+16, vx:0, vy:0, speed:180, acc:900, drag:0.85 };
+function hash(x, y, seed=1337) {
+  let n = Math.sin(x*127.1 + y*311.7 + seed) * 43758.5453;
+  return n - Math.floor(n);
+}
+function noise(x, y, seed) {
+  const ix = Math.floor(x), iy = Math.floor(y);
+  const fx = x - ix, fy = y - iy;
+  const a = hash(ix, iy, seed), b = hash(ix+1, iy, seed);
+  const c = hash(ix, iy+1, seed), d = hash(ix+1, iy+1, seed);
+  const ux = fx*fx*(3-2*fx), uy = fy*fy*(3-2*fy);
+  return a*(1-ux)*(1-uy) + b*ux*(1-uy) + c*(1-ux)*uy + d*ux*uy;
+}
+function fbm(x, y, octaves=4, seed=42) {
+  let v=0, amp=1, freq=1, max=0;
+  for (let i=0;i<octaves;i++) {
+    v += noise(x*freq, y*freq, seed+i*100) * amp;
+    max += amp; amp *= 0.5; freq *= 2;
+  }
+  return v / max;
+}
+
+for (let y = 0; y < WORLD; y++) {
+  map[y] = []; biomes[y] = [];
+  for (let x = 0; x < WORLD; x++) {
+    const elev = fbm(x*0.03, y*0.03, 5, 42);
+    const moist = fbm(x*0.025, y*0.025, 3, 99);
+    let t = 'grass', bio = 'meadow';
+    if (elev > 0.68) { t = 'rock'; bio = 'highland'; }
+    else if (elev < 0.32) { t = 'dirt'; bio = moist > 0.5 ? 'wetland' : 'dirt'; }
+    else if (moist > 0.62) { t = 'grass'; bio = 'forest'; }
+    if (Math.abs(x-64)<4 && Math.abs(y-64)<4) { t = 'dirt'; bio = 'spawn'; }
+    map[y][x] = t;
+    biomes[y][x] = bio;
+  }
+}
+
+const veins = [];
+function placeVeins(type, count, seedOff) {
+  for (let i = 0; i < count; i++) {
+    const cx = 20 + Math.floor(fbm(i*0.1, seedOff, 2, seedOff)* (WORLD-40));
+    const cy = 20 + Math.floor(fbm(seedOff, i*0.1, 2, seedOff+7)* (WORLD-40));
+    for (let k = 0; k < 5; k++) {
+      const x = Math.max(2, Math.min(WORLD-3, cx + Math.floor((Math.random()-0.5)*7)));
+      const y = Math.max(2, Math.min(WORLD-3, cy + Math.floor((Math.random()-0.5)*7)));
+      if (map[y][x] !== 'rock')
+        veins.push({x, y, type, amount: 4+Math.floor(Math.random()*7)});
+    }
+  }
+}
+placeVeins('copper', 8, 11);
+placeVeins('tin', 7, 23);
+
+const player = { x:64*TILE+16, y:64*TILE+16, vx:0, vy:0, speed:200, acc:1100, drag:0.82 };
 const keys = {};
-addEventListener('keydown', e => keys[e.key.toLowerCase()] = true);
+addEventListener('keydown', e => { keys[e.key.toLowerCase()] = true; });
 addEventListener('keyup', e => keys[e.key.toLowerCase()] = false);
 
 const inv = { copper:0, tin:0, bronze:0 };
 function updateInv() {
-  document.getElementById('invtext').textContent = 
-    `Cu:${inv.copper}  Sn:${inv.tin}  Bronze:${inv.bronze}`;
+  document.getElementById('invtext').textContent = `Cu:${inv.copper}  Sn:${inv.tin}  Bronze:${inv.bronze}`;
 }
 
 function tileAt(px, py) {
@@ -65,6 +92,8 @@ function tileAt(px, py) {
   if (tx<0||ty<0||tx>=WORLD||ty>=WORLD) return 'rock';
   return map[ty][tx];
 }
+
+const colors = { grass:'#3a5a3a', dirt:'#6a4a28', rock:'#3f3f3f', forest:'#2d4a2d', wetland:'#2a3a3a', highland:'#4a4a4a', spawn:'#5a3a1a' };
 
 let last = performance.now();
 function loop(now) {
@@ -85,13 +114,11 @@ function loop(now) {
   const sp = Math.hypot(player.vx, player.vy);
   if (sp > player.speed) { player.vx*=player.speed/sp; player.vy*=player.speed/sp; }
 
-  // collision
   let nx = player.x + player.vx*dt;
   let ny = player.y + player.vy*dt;
-  if (tileAt(nx, player.y) !== 'rock') player.x = nx; else player.vx*=-0.3;
-  if (tileAt(player.x, ny) !== 'rock') player.y = ny; else player.vy*=-0.3;
+  if (tileAt(nx, player.y) !== 'rock') player.x = nx; else player.vx *= -0.25;
+  if (tileAt(player.x, ny) !== 'rock') player.y = ny; else player.vy *= -0.25;
 
-  // interact
   if (keys['e']) {
     const tx = Math.floor(player.x/TILE), ty = Math.floor(player.y/TILE);
     for (let i=veins.length-1;i>=0;i--) {
@@ -101,22 +128,16 @@ function loop(now) {
         if (v.type==='copper') inv.copper++; else inv.tin++;
         if (v.amount<=0) veins.splice(i,1);
         updateInv();
-        if (inv.copper>=2 && inv.tin>=1 && keys['f']) {
-          inv.copper-=2; inv.tin-=1; inv.bronze++;
-          updateInv();
-        }
         break;
       }
     }
     keys['e']=false;
   }
 
-  // camera
   const camX = player.x - W/2;
   const camY = player.y - H/2;
 
-  // draw
-  ctx.fillStyle = '#2a3a2a';
+  ctx.fillStyle = '#1a1a1a';
   ctx.fillRect(0,0,W,H);
   const sx = Math.max(0, Math.floor(camX/TILE)-1);
   const sy = Math.max(0, Math.floor(camY/TILE)-1);
@@ -124,20 +145,20 @@ function loop(now) {
   const ey = Math.min(WORLD, Math.ceil((camY+H)/TILE)+1);
   for (let y=sy; y<ey; y++) {
     for (let x=sx; x<ex; x++) {
-      const t = map[y][x];
-      ctx.fillStyle = t==='grass' ? '#3d5a3d' : t==='dirt' ? '#6b4e2a' : '#4a4a4a';
-      ctx.fillRect(x*TILE-camX, y*TILE-camY, TILE-1, TILE-1);
+      const bio = biomes[y][x];
+      ctx.fillStyle = colors[bio] || colors[map[y][x]];
+      ctx.fillRect(x*TILE - camX, y*TILE - camY, TILE-1, TILE-1);
     }
   }
   veins.forEach(v => {
-    ctx.fillStyle = v.type==='copper' ? '#c45c26' : '#7a9aaa';
-    ctx.fillRect(v.x*TILE+6-camX, v.y*TILE+6-camY, 20, 20);
+    ctx.fillStyle = v.type==='copper' ? '#d46a28' : '#6a9aaa';
+    ctx.fillRect(v.x*TILE+4 - camX, v.y*TILE+4 - camY, 24, 24);
   });
-  ctx.fillStyle = '#e8a030';
+  ctx.fillStyle = '#f0b040';
   ctx.beginPath();
-  ctx.arc(player.x-camX, player.y-camY, 10, 0, Math.PI*2);
+  ctx.arc(player.x - camX, player.y - camY, 11, 0, Math.PI*2);
   ctx.fill();
-  ctx.strokeStyle='#333'; ctx.lineWidth=2; ctx.stroke();
+  ctx.strokeStyle = '#222'; ctx.lineWidth = 2; ctx.stroke();
 
   requestAnimationFrame(loop);
 }
