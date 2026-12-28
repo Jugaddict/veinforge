@@ -8,6 +8,23 @@ export interface InventoryEntry {
   quantity: number;
 }
 
+export interface InventorySlot {
+  id: string;
+  quantity: number;
+}
+
+export interface SlotMoveResult {
+  ok: boolean;
+  action: 'none' | 'move' | 'swap' | 'merge';
+  message: string;
+}
+
+export const INVENTORY_COLS = 8;
+export const INVENTORY_ROWS = 5;
+export const INVENTORY_SIZE = INVENTORY_COLS * INVENTORY_ROWS;
+export const HOTBAR_SIZE = 8;
+export const STACK_LIMIT = 50;
+
 const STARTER_COUNTS: Record<string, number> = {
   wood: 10,
   clay: 6,
@@ -17,8 +34,7 @@ const STARTER_COUNTS: Record<string, number> = {
 const STARTER_TOOLS = ['stone_pickaxe', 'copper_tongs', 'clay_crucible', 'clay_mold', 'stone_anvil'];
 
 export class Inventory {
-  private counts = new Map<string, number>();
-  private tools = new Set<string>();
+  private slots: Array<InventorySlot | null> = Array.from({ length: INVENTORY_SIZE }, () => null);
   private activeToolId?: string;
 
   static starter(): Inventory {
@@ -33,25 +49,49 @@ export class Inventory {
     return bag;
   }
 
+  getSlots(): Array<InventorySlot | null> {
+    return this.slots.map((slot) => (slot ? { ...slot } : null));
+  }
+
+  getSlot(index: number): InventorySlot | null {
+    const slot = this.slots[index];
+    return slot ? { ...slot } : null;
+  }
+
   add(id: string, quantity = 1): void {
     if (!id || quantity <= 0) return;
     if (getTool(id)) {
       for (let i = 0; i < quantity; i++) this.addTool(id);
       return;
     }
-    this.counts.set(id, this.count(id) + quantity);
+    let remaining = quantity;
+    for (const slot of this.slots) {
+      if (!slot || slot.id !== id || slot.quantity >= STACK_LIMIT) continue;
+      const space = STACK_LIMIT - slot.quantity;
+      const moved = Math.min(space, remaining);
+      slot.quantity += moved;
+      remaining -= moved;
+      if (remaining <= 0) return;
+    }
+    for (let i = 0; i < this.slots.length && remaining > 0; i++) {
+      if (this.slots[i]) continue;
+      const moved = Math.min(STACK_LIMIT, remaining);
+      this.slots[i] = { id, quantity: moved };
+      remaining -= moved;
+    }
   }
 
   addTool(id: string): boolean {
-    if (!getTool(id)) return false;
-    this.tools.add(id);
+    if (!getTool(id) || this.count(id) > 0) return false;
+    const index = this.slots.findIndex((slot) => !slot);
+    if (index < 0) return false;
+    this.slots[index] = { id, quantity: 1 };
     if (!this.activeToolId) this.activeToolId = id;
     return true;
   }
 
   count(id: string): number {
-    if (getTool(id)) return this.tools.has(id) ? 1 : 0;
-    return this.counts.get(id) ?? 0;
+    return this.slots.reduce((sum, slot) => sum + (slot?.id === id ? slot.quantity : 0), 0);
   }
 
   has(id: string, quantity = 1): boolean {
@@ -61,27 +101,29 @@ export class Inventory {
   countMatching(id: string): number {
     if (getTool(id) || getStation(id)) return this.count(id);
     const resolved = resolveMaterialId(id);
-    let total = 0;
-    for (const [itemId, quantity] of this.counts) {
-      if (itemId === id || resolveMaterialId(itemId) === resolved) total += quantity;
-    }
-    return total;
+    return this.slots.reduce((sum, slot) => {
+      if (!slot) return sum;
+      if (slot.id === id || resolveMaterialId(slot.id) === resolved) return sum + slot.quantity;
+      return sum;
+    }, 0);
   }
 
   remove(id: string, quantity = 1): boolean {
     if (quantity <= 0) return true;
-    if (getTool(id)) {
-      if (!this.tools.has(id)) return false;
-      this.tools.delete(id);
-      if (this.activeToolId === id) this.activeToolId = this.listTools()[0]?.id;
-      return true;
+    if (this.count(id) < quantity) return false;
+    let remaining = quantity;
+    for (let i = 0; i < this.slots.length && remaining > 0; i++) {
+      const slot = this.slots[i];
+      if (!slot || slot.id !== id) continue;
+      const take = Math.min(slot.quantity, remaining);
+      slot.quantity -= take;
+      remaining -= take;
+      if (slot.quantity <= 0) this.slots[i] = null;
     }
-    const current = this.count(id);
-    if (current < quantity) return false;
-    const next = current - quantity;
-    if (next <= 0) this.counts.delete(id);
-    else this.counts.set(id, next);
-    return true;
+    if (getTool(id) && this.activeToolId === id && this.count(id) === 0) {
+      this.activeToolId = this.listTools()[0]?.id;
+    }
+    return remaining <= 0;
   }
 
   consumeMatching(id: string, quantity = 1): boolean {
@@ -89,9 +131,11 @@ export class Inventory {
     if (this.count(id) >= quantity) return this.remove(id, quantity);
 
     const resolved = resolveMaterialId(id);
-    const candidates = [...this.counts.keys()].filter(
-      (itemId) => itemId === id || resolveMaterialId(itemId) === resolved
-    );
+    const candidates = this.slots
+      .filter((slot): slot is InventorySlot => Boolean(slot))
+      .map((slot) => slot.id)
+      .filter((itemId, index, all) => all.indexOf(itemId) === index)
+      .filter((itemId) => itemId === id || resolveMaterialId(itemId) === resolved);
     let remaining = quantity;
     const plan: Array<{ id: string; quantity: number }> = [];
     for (const itemId of candidates) {
@@ -106,10 +150,56 @@ export class Inventory {
     return true;
   }
 
+  place(index: number, id: string, quantity = 1): boolean {
+    if (!this.isSlotIndex(index) || !id || quantity <= 0) return false;
+    this.slots[index] = { id, quantity };
+    if (getTool(id) && !this.activeToolId) this.activeToolId = id;
+    return true;
+  }
+
+  moveSlot(from: number, to: number): SlotMoveResult {
+    if (!this.isSlotIndex(from) || !this.isSlotIndex(to)) {
+      return { ok: false, action: 'none', message: 'That rack slot is off the bench.' };
+    }
+    if (from === to) {
+      return { ok: false, action: 'none', message: 'The stack is already in that slot.' };
+    }
+    const source = this.slots[from];
+    if (!source) {
+      return { ok: false, action: 'none', message: 'That slot is empty.' };
+    }
+    const target = this.slots[to];
+    if (!target) {
+      this.slots[to] = { ...source };
+      this.slots[from] = null;
+      return { ok: true, action: 'move', message: `Moved ${this.describeItem(source.id)} to slot ${to + 1}.` };
+    }
+    if (target.id === source.id && this.canStack(source.id)) {
+      const space = STACK_LIMIT - target.quantity;
+      if (space <= 0) {
+        return { ok: false, action: 'none', message: `That ${this.describeItem(target.id)} stack is already full.` };
+      }
+      const moved = Math.min(space, source.quantity);
+      target.quantity += moved;
+      source.quantity -= moved;
+      if (source.quantity <= 0) this.slots[from] = null;
+      return { ok: true, action: 'merge', message: `Stacked ${this.describeItem(target.id)} to ${target.quantity}.` };
+    }
+    this.slots[from] = { ...target };
+    this.slots[to] = { ...source };
+    return {
+      ok: true,
+      action: 'swap',
+      message: `Swapped ${this.describeItem(source.id)} with ${this.describeItem(target.id)}.`
+    };
+  }
+
   snapshot(): Record<string, number> {
     const bag: Record<string, number> = {};
-    for (const [id, quantity] of this.counts) bag[id] = quantity;
-    for (const toolId of this.tools) bag[toolId] = 1;
+    for (const slot of this.slots) {
+      if (!slot) continue;
+      bag[slot.id] = (bag[slot.id] ?? 0) + slot.quantity;
+    }
     return bag;
   }
 
@@ -121,8 +211,9 @@ export class Inventory {
   }
 
   listTools(): Tool[] {
-    return [...this.tools]
-      .map((id) => getTool(id))
+    return this.slots
+      .filter((slot): slot is InventorySlot => Boolean(slot && getTool(slot.id)))
+      .map((slot) => getTool(slot.id))
       .filter((tool): tool is Tool => Boolean(tool))
       .sort((a, b) => a.category.localeCompare(b.category) || b.tier - a.tier);
   }
@@ -143,7 +234,7 @@ export class Inventory {
   }
 
   equip(id: string): boolean {
-    if (!this.tools.has(id) || !getTool(id)) return false;
+    if (this.count(id) <= 0 || !getTool(id)) return false;
     this.activeToolId = id;
     return true;
   }
@@ -161,5 +252,13 @@ export class Inventory {
       .slice(0, limit)
       .map((entry) => `${this.describeItem(entry.id)} ${entry.quantity}`);
     return parts.length > 0 ? parts.join('  ') : 'empty';
+  }
+
+  private canStack(id: string): boolean {
+    return getItem(id)?.stackable !== false && !getTool(id);
+  }
+
+  private isSlotIndex(index: number): boolean {
+    return Number.isInteger(index) && index >= 0 && index < this.slots.length;
   }
 }

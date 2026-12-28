@@ -625,8 +625,8 @@ export class WorldGenerator {
       const sprite = this.scene.add.container(node.x, node.y, [body, label]).setDepth(3);
       sprite.setSize(28, 28);
       body.setInteractive({ useHandCursor: true });
-      body.on('pointerdown', () => {
-        this.scene.events.emit('world-harvest', this.harvestNode(node.id, 1));
+      body.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+        this.scene.events.emit('world-node-down', { nodeId: node.id, pointer });
       });
       body.on('pointerover', () => body.setStrokeStyle(2, 0xfff3bf));
       body.on('pointerout', () => body.setStrokeStyle(2, node.kind === 'copper' ? 0x6d3f16 : 0x5c646c));
@@ -647,8 +647,8 @@ export class WorldGenerator {
       const sprite = this.scene.add.container(prop.x, prop.y, [shape]).setDepth(3);
       sprite.setSize(22, 20);
       shape.setInteractive({ useHandCursor: true });
-      shape.on('pointerdown', () => {
-        this.scene.events.emit('world-salvage', this.salvageProp(prop.id));
+      shape.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+        this.scene.events.emit('world-salvage-down', { propId: prop.id, pointer });
       });
       return { ...prop, sprite, collected: false };
     });
@@ -672,8 +672,8 @@ export class WorldGenerator {
     }).setOrigin(0.5, 0);
     const sprite = this.scene.add.container(x, y, [body, label]).setDepth(4);
     body.setInteractive({ useHandCursor: true });
-    body.on('pointerdown', () => {
-      this.scene.events.emit('world-station', { id, x, y });
+    body.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+      this.scene.events.emit('world-station-down', { id, x, y, pointer });
     });
     return { id, x, y, sprite };
   }

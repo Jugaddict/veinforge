@@ -330,7 +330,10 @@ export class CraftingPanel {
       .setInteractive({ useHandCursor: true })
       .setScrollFactor(0)
       .setDepth(22);
-    button.on('pointerdown', onClick);
+    button.on('pointerdown', (_pointer: Phaser.Input.Pointer, _x: number, _y: number, event: Phaser.Types.Input.EventData) => {
+      event.stopPropagation();
+      onClick();
+    });
     return button;
   }
 }
