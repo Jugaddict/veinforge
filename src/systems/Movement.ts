@@ -2,26 +2,48 @@ import Phaser from 'phaser';
 import {
   DEFAULT_MOVEMENT_CONFIG,
   createMovementState,
+  isRoughTile,
+  isWaterTile,
   stepMovement,
-  type LandingInfo,
+  type Facing,
   type MovementConfig,
   type MovementContacts,
   type MovementInput,
   type MovementState,
 } from './movementSim';
 
-export type { LandingInfo, MovementConfig, MovementContacts, MovementInput, MovementState };
+export type { Facing, MovementConfig, MovementContacts, MovementInput, MovementState };
 export { DEFAULT_MOVEMENT_CONFIG, createMovementState, stepMovement };
+
+export interface MovementTerrain {
+  isSolidAt(worldX: number, worldY: number): boolean;
+  getTileAt(worldX: number, worldY: number): number;
+  getWorldSize?(): { width: number; height: number };
+}
 
 export interface MovementWorld {
   solids?: Phaser.Physics.Arcade.StaticGroup | Phaser.GameObjects.GameObject[];
   ladders?: Phaser.Physics.Arcade.StaticGroup | Phaser.GameObjects.GameObject[];
+  terrain?: MovementTerrain;
 }
 
 type BodyArcade = Phaser.Physics.Arcade.Body;
 
-const PLAYER_WIDTH = 20;
-const PLAYER_HEIGHT = 36;
+const PLAYER_SIZE = 22;
+const TEXTURE_SIZE = 32;
+
+const PALETTE = {
+  hat: 0xc46a22,
+  hatDark: 0x7a3e12,
+  skin: 0xa67c5d,
+  jacket: 0x4c5340,
+  jacketDark: 0x32362b,
+  pants: 0x3a3933,
+  boots: 0x221c16,
+  pack: 0x5a4630,
+  metal: 0x8d8778,
+  strap: 0x2a241c,
+};
 
 export class MovementController {
   private scene: Phaser.Scene;
@@ -31,30 +53,28 @@ export class MovementController {
   private config: MovementConfig;
   private state: MovementState;
   private world: MovementWorld = {};
-  private climbOverride = false;
-  private jumpWasDown = false;
-  private onLand?: (info: LandingInfo) => void;
   private lastContacts: MovementContacts;
-  private wasOnLadder = false;
-  private lastUp = false;
+  private dust: Phaser.GameObjects.GameObject[] = [];
+  private stepMs = 0;
 
   constructor(scene: Phaser.Scene, x: number, y: number, config: MovementConfig = DEFAULT_MOVEMENT_CONFIG) {
     this.scene = scene;
     this.config = config;
     this.state = createMovementState();
-    this.ensurePlayerTexture();
+    this.ensurePlayerTextures();
 
-    this.player = scene.physics.add.sprite(x, y, 'player');
+    this.player = scene.physics.add.sprite(x, y, this.textureKey('s', false, false));
+    this.player.setOrigin(0.5, 0.5);
     this.player.setBounce(0);
     this.player.setCollideWorldBounds(true);
     this.player.setDrag(0, 0);
-    this.player.setMaxVelocity(config.sprintSpeed + 40, config.maxFallSpeed);
+    this.player.setMaxVelocity(config.sprintSpeed + 40, config.sprintSpeed + 40);
     this.player.setDepth(10);
 
     const body = this.body();
     body.setAllowGravity(false);
-    body.setSize(PLAYER_WIDTH, PLAYER_HEIGHT, false);
-    body.setOffset(0, 0);
+    body.setSize(PLAYER_SIZE, PLAYER_SIZE, false);
+    body.updateFromGameObject();
 
     const keyboard = scene.input.keyboard!;
     this.cursors = keyboard.createCursorKeys();
@@ -63,39 +83,54 @@ export class MovementController {
       d: Phaser.Input.Keyboard.KeyCodes.D,
       w: Phaser.Input.Keyboard.KeyCodes.W,
       s: Phaser.Input.Keyboard.KeyCodes.S,
-      space: Phaser.Input.Keyboard.KeyCodes.SPACE,
       shift: Phaser.Input.Keyboard.KeyCodes.SHIFT,
       ctrl: Phaser.Input.Keyboard.KeyCodes.CTRL,
       c: Phaser.Input.Keyboard.KeyCodes.C,
     }) as Record<string, Phaser.Input.Keyboard.Key>;
 
-    this.lastContacts = this.readContacts();
+    this.lastContacts = this.readContacts(0, 0);
+    this.unstickFromTerrain();
   }
 
   bindWorld(world: MovementWorld) {
+    this.unbindWorld();
     this.world = world;
+    this.unstickFromTerrain();
+    this.lastContacts = this.readContacts(0, 0);
   }
 
-  setLandHandler(handler: (info: LandingInfo) => void) {
-    this.onLand = handler;
+  unbindWorld() {
+    this.world = {};
+  }
+
+  respawn(x: number, y: number) {
+    this.state = createMovementState();
+    this.player.setPosition(x, y);
+    this.player.setVelocity(0, 0);
+    this.player.setTexture(this.textureKey('s', false, false));
+    this.player.setScale(1);
+    this.unstickFromTerrain();
+    this.lastContacts = this.readContacts(0, 0);
   }
 
   update(delta?: number) {
-    const dt = delta ?? this.scene.game.loop.delta;
+    const dtMs = delta ?? this.scene.game.loop.delta;
+    const dt = Math.max(0, dtMs) / 1000;
     const input = this.readInput();
-    const contacts = this.readContacts();
-    this.lastContacts = contacts;
-
-    const result = stepMovement(this.state, contacts, input, dt, this.config);
+    const preview = this.readContacts(this.state.vx, this.state.vy);
+    const result = stepMovement(this.state, preview, input, dtMs, this.config);
     this.state = result.state;
 
-    this.applyCrouch(result.crouching);
-    this.setOneWayPassThrough(this.state.mode === 'climb' && result.vy > 0);
-    this.player.setVelocity(result.vx, result.vy);
-    this.snapToGround(result.vy);
-    this.player.setFlipX(this.state.facing < 0);
+    this.moveWithCollision(result.vx, result.vy, dt);
+    this.lastContacts = this.readContacts(this.state.vx, this.state.vy);
+    this.syncVisuals(dtMs);
+    this.player.setVelocity(0, 0);
+  }
 
-    if (result.landed) this.onLand?.(result.landed);
+  destroy() {
+    for (const puff of this.dust) puff.destroy();
+    this.dust = [];
+    this.player.destroy();
   }
 
   getPlayer() {
@@ -110,32 +145,32 @@ export class MovementController {
     return this.lastContacts;
   }
 
-  getLastLanding(): LandingInfo | null {
-    return this.state.lastLanding;
-  }
-
-  /** Kept for older scene stubs that toggled climb from the outside. */
-  setClimbing(v: boolean) {
-    this.climbOverride = v;
-    if (v) this.state.mode = 'climb';
-  }
-
   isClimbing() {
-    return this.state.mode === 'climb' || this.climbOverride;
+    return false;
   }
 
   private body(): BodyArcade {
     return this.player.body as BodyArcade;
   }
 
-  private ensurePlayerTexture() {
-    if (this.scene.textures.exists('player')) return;
+  private textureKey(facing: Facing, crouching: boolean, sprinting: boolean): string {
+    return `vf-survivor-${facing}-${crouching ? 'crouch' : sprinting ? 'sprint' : 'idle'}`;
+  }
+
+  private ensurePlayerTextures() {
+    const facings: Facing[] = ['n', 's', 'e', 'w'];
+    for (const facing of facings) {
+      this.bakeTexture(this.textureKey(facing, false, false), facing, false, false);
+      this.bakeTexture(this.textureKey(facing, true, false), facing, true, false);
+      this.bakeTexture(this.textureKey(facing, false, true), facing, false, true);
+    }
+  }
+
+  private bakeTexture(key: string, facing: Facing, crouching: boolean, sprinting: boolean) {
+    if (this.scene.textures.exists(key)) return;
     const g = this.scene.make.graphics({ x: 0, y: 0 });
-    g.fillStyle(0xe8c170, 1);
-    g.fillRoundedRect(0, 0, PLAYER_WIDTH, PLAYER_HEIGHT, 3);
-    g.fillStyle(0x3b2a14, 1);
-    g.fillRect(12, 8, 4, 4);
-    g.generateTexture('player', PLAYER_WIDTH, PLAYER_HEIGHT);
+    drawSurvivor(g, facing, crouching, sprinting);
+    g.generateTexture(key, TEXTURE_SIZE, TEXTURE_SIZE);
     g.destroy();
   }
 
@@ -144,213 +179,219 @@ export class MovementController {
     const right = this.cursors.right.isDown || this.keys.d.isDown;
     const up = this.cursors.up.isDown || this.keys.w.isDown;
     const down = this.cursors.down.isDown || this.keys.s.isDown;
-    const climbContext =
-      this.state.mode === 'climb' ||
-      this.lastContacts.onLadder ||
-      this.lastContacts.wallLeft ||
-      this.lastContacts.wallRight;
-    // Up/W jumps on open ground, but climbs when a ladder or wall is in reach.
-    const jumpDown = this.keys.space.isDown || (up && !climbContext);
-    const jumpPressed = jumpDown && !this.jumpWasDown;
-    const jumpReleased = !jumpDown && this.jumpWasDown;
-    this.jumpWasDown = jumpDown;
-
-    let moveX: -1 | 0 | 1 = 0;
-    if (left && !right) moveX = -1;
-    else if (right && !left) moveX = 1;
-
     return {
-      moveX,
-      up,
-      down,
-      jump: jumpDown,
-      jumpPressed,
-      jumpReleased,
+      moveX: (right ? 1 : 0) - (left ? 1 : 0),
+      moveY: (down ? 1 : 0) - (up ? 1 : 0),
       sprint: this.keys.shift.isDown,
-      crouch:
-        this.keys.ctrl.isDown ||
-        this.keys.c.isDown ||
-        (down && this.probeGrounded() && !this.nearLadder()),
+      crouch: this.keys.ctrl.isDown || this.keys.c.isDown,
     };
   }
 
-  private readContacts(): MovementContacts {
-    const body = this.body();
-    const grounded = this.probeGrounded();
-    const ceiling = Boolean(body.blocked.up || body.touching.up);
-    const wallLeft = Boolean(body.blocked.left || body.touching.left);
-    const wallRight = Boolean(body.blocked.right || body.touching.right);
-    const onLadder = this.climbOverride || this.overlapsAny(this.world.ladders) || this.nearLadder();
-    const ledge = this.probeLedges(wallLeft, wallRight);
-    const dismountUp = this.wasOnLadder && !onLadder && this.lastUp && this.state.vy <= 0;
-    this.wasOnLadder = onLadder;
-    this.lastUp = this.cursors.up.isDown || this.keys.w.isDown;
-
+  private readContacts(vx: number, vy: number): MovementContacts {
+    const radius = this.config.radius;
+    const x = this.player.x;
+    const y = this.player.y;
     return {
-      grounded,
-      ceiling,
-      wallLeft,
-      wallRight,
-      onLadder,
-      ledgeLeft: ledge.left,
-      ledgeRight: ledge.right,
-      dismountUp,
-      y: this.player.y,
+      blockedLeft: this.blockedAt(x - radius - 1, y) || (vx < 0 && this.blockedAt(x - radius - 2, y)),
+      blockedRight: this.blockedAt(x + radius + 1, y) || (vx > 0 && this.blockedAt(x + radius + 2, y)),
+      blockedUp: this.blockedAt(x, y - radius - 1) || (vy < 0 && this.blockedAt(x, y - radius - 2)),
+      blockedDown: this.blockedAt(x, y + radius + 1) || (vy > 0 && this.blockedAt(x, y + radius + 2)),
+      inWater: this.sampleTile(x, y, isWaterTile),
+      roughTerrain: this.sampleTile(x, y, isRoughTile),
+      x,
+      y,
     };
   }
 
-  private probeGrounded(): boolean {
-    const body = this.body();
-    if (body.blocked.down || body.touching.down) return true;
-    if (body.velocity.y < -20) return false;
-
-    const feet = body.bottom;
-    const left = body.left + 2;
-    const right = body.right - 2;
-    return this.solidObjects().some((obj) => {
-      const other = (obj as Phaser.Types.Physics.Arcade.GameObjectWithBody).body as
-        | Phaser.Physics.Arcade.StaticBody
-        | BodyArcade
-        | undefined;
-      if (!other) return false;
-      const overlapsX = right > other.left && left < other.right;
-      return overlapsX && feet >= other.top - 1 && feet <= other.top + 5;
-    });
+  private sampleTile(x: number, y: number, predicate: (tile: number) => boolean): boolean {
+    const terrain = this.world.terrain;
+    if (!terrain) return false;
+    return (
+      predicate(terrain.getTileAt(x, y)) ||
+      predicate(terrain.getTileAt(x - 6, y)) ||
+      predicate(terrain.getTileAt(x + 6, y)) ||
+      predicate(terrain.getTileAt(x, y - 6)) ||
+      predicate(terrain.getTileAt(x, y + 6))
+    );
   }
 
-  private nearLadder(): boolean {
-    if (!this.world.ladders) return false;
-    const objects = Array.isArray(this.world.ladders) ? this.world.ladders : this.world.ladders.getChildren();
-    const body = this.body();
-    return objects.some((obj) => {
-      const other = (obj as Phaser.Types.Physics.Arcade.GameObjectWithBody).body as
-        | Phaser.Physics.Arcade.StaticBody
-        | BodyArcade
-        | undefined;
-      if (!other) return false;
-      const overlapsX = body.right > other.left && body.left < other.right;
-      const nearTop = body.bottom >= other.top - 18 && body.bottom <= other.top + 8;
-      return overlapsX && nearTop;
-    });
-  }
-
-  private overlapsAny(group?: Phaser.Physics.Arcade.StaticGroup | Phaser.GameObjects.GameObject[]): boolean {
-    if (!group) return false;
-    const objects = Array.isArray(group) ? group : group.getChildren();
-    const playerBody = this.body();
-    return objects.some((obj) => {
-      const other = (obj as Phaser.Types.Physics.Arcade.GameObjectWithBody).body as
-        | Phaser.Physics.Arcade.StaticBody
-        | BodyArcade
-        | undefined;
-      if (!other) return false;
-      return (
-        playerBody.right > other.left &&
-        playerBody.left < other.right &&
-        playerBody.bottom > other.top &&
-        playerBody.top < other.bottom
-      );
-    });
-  }
-
-  private solidObjects(): Phaser.GameObjects.GameObject[] {
-    if (!this.world.solids) return [];
-    return Array.isArray(this.world.solids) ? this.world.solids : this.world.solids.getChildren();
-  }
-
-  private probeLedges(wallLeft: boolean, wallRight: boolean): { left: boolean; right: boolean } {
-    return {
-      left: wallLeft && this.canMantle(-1),
-      right: wallRight && this.canMantle(1),
-    };
-  }
-
-  private canMantle(dir: 1 | -1): boolean {
-    const body = this.body();
-    const probeX = dir < 0 ? body.left - 4 : body.right + 4;
-    const headY = body.top + 4;
-    const chestY = body.center.y;
-    const solids = this.solidObjects();
-
-    const wallAtChest = solids.some((obj) => this.pointInObject(probeX, chestY, obj)) || this.nearWorldWall(dir);
-    const wallAtHead = solids.some((obj) => this.pointInObject(probeX, headY, obj)) || (this.nearWorldWall(dir) && headY <= 2);
-    const spaceAboveHead = !solids.some((obj) => this.pointInObject(probeX, body.top - 8, obj));
-
-    return wallAtChest && !wallAtHead && spaceAboveHead && body.velocity.y <= 40;
-  }
-
-  private nearWorldWall(dir: 1 | -1): boolean {
+  private blockedAt(x: number, y: number): boolean {
     const bounds = this.scene.physics.world.bounds;
-    const body = this.body();
-    if (dir < 0) return body.left <= bounds.left + 2;
-    return body.right >= bounds.right - 2;
-  }
-
-  private pointInObject(x: number, y: number, obj: Phaser.GameObjects.GameObject): boolean {
-    const body = (obj as Phaser.Types.Physics.Arcade.GameObjectWithBody).body as Phaser.Physics.Arcade.StaticBody | BodyArcade | undefined;
-    if (!body) return false;
-    return x >= body.left && x <= body.right && y >= body.top && y <= body.bottom;
-  }
-
-  private applyCrouch(crouching: boolean) {
-    const body = this.body();
-    const height = crouching ? this.config.crouchHeight : this.config.standHeight;
-    const offsetY = PLAYER_HEIGHT - height;
-    if (body.height === height && body.offset.y === offsetY) return;
-
-    // Keep the sprite planted. Arcade preUpdate rebuilds the body from sprite + offset,
-    // so moving the sprite here would shove the feet through the floor.
-    body.setSize(PLAYER_WIDTH, height, false);
-    body.setOffset(0, offsetY);
-    body.updateFromGameObject();
-    this.syncBodyPrev();
-  }
-
-  private setOneWayPassThrough(passThrough: boolean) {
-    for (const obj of this.solidObjects()) {
-      const other = (obj as Phaser.Types.Physics.Arcade.GameObjectWithBody).body as
-        | Phaser.Physics.Arcade.StaticBody
-        | undefined;
-      if (!other || other.checkCollision.down !== false) continue;
-      other.checkCollision.up = !passThrough;
+    if (x < bounds.left + 2 || x > bounds.right - 2 || y < bounds.top + 2 || y > bounds.bottom - 2) {
+      return true;
     }
+    return Boolean(this.world.terrain?.isSolidAt(x, y));
   }
 
-  private snapToGround(vy: number) {
-    if (vy < -10) return;
-    const body = this.body();
-    const feet = body.bottom;
-    let supportTop: number | null = null;
-    const droppingThroughPlatform = this.state.mode === 'climb' && vy > 0;
+  private overlapsSolid(x: number, y: number): boolean {
+    const r = this.config.radius;
+    return (
+      this.blockedAt(x, y) ||
+      this.blockedAt(x - r, y - r) ||
+      this.blockedAt(x + r, y - r) ||
+      this.blockedAt(x - r, y + r) ||
+      this.blockedAt(x + r, y + r) ||
+      this.blockedAt(x, y - r) ||
+      this.blockedAt(x, y + r) ||
+      this.blockedAt(x - r, y) ||
+      this.blockedAt(x + r, y)
+    );
+  }
 
-    for (const obj of this.solidObjects()) {
-      const other = (obj as Phaser.Types.Physics.Arcade.GameObjectWithBody).body as
-        | Phaser.Physics.Arcade.StaticBody
-        | BodyArcade
-        | undefined;
-      if (!other) continue;
-      if (droppingThroughPlatform && other.checkCollision.down === false) continue;
-      const overlapsX = body.right - 2 > other.left && body.left + 2 < other.right;
-      if (!overlapsX) continue;
-      if (feet >= other.top - 2 && feet <= other.top + 10) {
-        supportTop = supportTop === null ? other.top : Math.min(supportTop, other.top);
+  private moveWithCollision(vx: number, vy: number, dt: number) {
+    const nextX = this.player.x + vx * dt;
+    if (!this.overlapsSolid(nextX, this.player.y)) {
+      this.player.x = nextX;
+    } else {
+      this.state.vx = 0;
+    }
+
+    const nextY = this.player.y + vy * dt;
+    if (!this.overlapsSolid(this.player.x, nextY)) {
+      this.player.y = nextY;
+    } else {
+      this.state.vy = 0;
+    }
+
+    const bounds = this.scene.physics.world.bounds;
+    const r = this.config.radius;
+    this.player.x = Phaser.Math.Clamp(this.player.x, bounds.left + r, bounds.right - r);
+    this.player.y = Phaser.Math.Clamp(this.player.y, bounds.top + r, bounds.bottom - r);
+    this.body().updateFromGameObject();
+  }
+
+  private unstickFromTerrain() {
+    if (!this.overlapsSolid(this.player.x, this.player.y)) return;
+    const originX = this.player.x;
+    const originY = this.player.y;
+    for (let radius = 4; radius <= 96; radius += 4) {
+      for (let angle = 0; angle < Math.PI * 2; angle += Math.PI / 8) {
+        const x = originX + Math.cos(angle) * radius;
+        const y = originY + Math.sin(angle) * radius;
+        if (!this.overlapsSolid(x, y)) {
+          this.player.setPosition(x, y);
+          this.body().updateFromGameObject();
+          return;
+        }
       }
     }
+  }
 
-    if (supportTop === null) return;
-    const drift = body.bottom - supportTop;
-    if (Math.abs(drift) > 0.01) {
-      this.player.y -= drift;
-      body.updateFromGameObject();
-      this.syncBodyPrev();
+  private syncVisuals(dtMs: number) {
+    const crouching = this.state.crouching;
+    const sprinting = this.state.sprinting;
+    const key = this.textureKey(this.state.facing, crouching, sprinting);
+    if (this.player.texture.key !== key) this.player.setTexture(key);
+    this.player.setScale(crouching ? 0.86 : 1);
+
+    const speed = Math.hypot(this.state.vx, this.state.vy);
+    if (speed < 18) return;
+    this.stepMs += dtMs;
+    const cadence = sprinting ? 140 : crouching ? 260 : 190;
+    if (this.stepMs < cadence) return;
+    this.stepMs = 0;
+    if (this.lastContacts.inWater) {
+      this.spawnRipple();
+    } else {
+      this.spawnFootDust();
     }
   }
 
-  private syncBodyPrev() {
-    const body = this.body();
-    body.prev.x = body.position.x;
-    body.prev.y = body.position.y;
-    body.prevFrame.x = body.position.x;
-    body.prevFrame.y = body.position.y;
+  private spawnFootDust() {
+    const puff = this.scene.add.ellipse(
+      this.player.x - this.state.vx * 0.03,
+      this.player.y - this.state.vy * 0.03 + 6,
+      7,
+      4,
+      0x8d7656,
+      0.55,
+    );
+    puff.setDepth(9);
+    this.dust.push(puff);
+    this.scene.tweens.add({
+      targets: puff,
+      alpha: 0,
+      scaleX: 1.4,
+      duration: 220,
+      onComplete: () => {
+        puff.destroy();
+        this.dust = this.dust.filter((entry) => entry !== puff);
+      },
+    });
   }
+
+  private spawnRipple() {
+    const ripple = this.scene.add.ellipse(this.player.x, this.player.y + 4, 10, 5, 0x7f9aa3, 0.45);
+    ripple.setStrokeStyle(1, 0xb7c9ce, 0.5);
+    ripple.setDepth(9);
+    this.dust.push(ripple);
+    this.scene.tweens.add({
+      targets: ripple,
+      scaleX: 1.8,
+      scaleY: 1.6,
+      alpha: 0,
+      duration: 280,
+      onComplete: () => {
+        ripple.destroy();
+        this.dust = this.dust.filter((entry) => entry !== ripple);
+      },
+    });
+  }
+}
+
+function drawSurvivor(
+  g: Phaser.GameObjects.Graphics,
+  facing: Facing,
+  crouching: boolean,
+  sprinting: boolean,
+) {
+  const cx = 16;
+  const cy = crouching ? 18 : 16;
+  const bodyW = crouching ? 16 : sprinting ? 13 : 14;
+  const bodyH = crouching ? 12 : 15;
+
+  g.fillStyle(0x000000, 0.22);
+  g.fillEllipse(cx, 27, 16, 6);
+
+  g.fillStyle(PALETTE.boots, 1);
+  if (facing === 'n' || facing === 's') {
+    g.fillRect(cx - 6, cy + 6, 4, 4);
+    g.fillRect(cx + 2, cy + 6, 4, 4);
+  } else if (facing === 'e') {
+    g.fillRect(cx + 2, cy + 5, 6, 4);
+  } else {
+    g.fillRect(cx - 8, cy + 5, 6, 4);
+  }
+
+  g.fillStyle(PALETTE.pants, 1);
+  g.fillEllipse(cx, cy + 4, bodyW - 2, 8);
+
+  g.fillStyle(PALETTE.jacketDark, 1);
+  g.fillEllipse(cx, cy, bodyW + 2, bodyH);
+  g.fillStyle(PALETTE.jacket, 1);
+  g.fillEllipse(cx, cy - 1, bodyW, bodyH - 2);
+
+  g.fillStyle(PALETTE.pack, 1);
+  if (facing === 's') g.fillRect(cx - 5, cy - 2, 10, 7);
+  if (facing === 'n') g.fillRect(cx - 5, cy + 1, 10, 6);
+  if (facing === 'e') g.fillRect(cx - 8, cy - 3, 6, 8);
+  if (facing === 'w') g.fillRect(cx + 2, cy - 3, 6, 8);
+
+  g.fillStyle(PALETTE.strap, 1);
+  g.fillRect(cx - 1, cy - 4, 2, 8);
+  g.fillStyle(PALETTE.metal, 1);
+  g.fillRect(cx - 1, cy, 2, 2);
+
+  g.fillStyle(PALETTE.skin, 1);
+  const headX = facing === 'e' ? cx + 2 : facing === 'w' ? cx - 2 : cx;
+  const headY = facing === 'n' ? cy - 6 : cy - 5;
+  g.fillCircle(headX, headY, crouching ? 4 : 5);
+
+  g.fillStyle(PALETTE.hatDark, 1);
+  g.fillEllipse(headX, headY - 2, 12, 6);
+  g.fillStyle(PALETTE.hat, 1);
+  g.fillEllipse(headX, headY - 3, 10, 5);
+  if (facing === 's') g.fillRect(headX - 6, headY - 1, 12, 2);
+  if (facing === 'e') g.fillRect(headX, headY - 1, 8, 2);
+  if (facing === 'w') g.fillRect(headX - 8, headY - 1, 8, 2);
 }
