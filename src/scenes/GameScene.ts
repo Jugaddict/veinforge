@@ -22,8 +22,8 @@ export class GameScene extends Phaser.Scene {
     this.add.text(10, 100, this.factory.addMachine('smelter'), { color: '#aaf' });
   }
 
-  update() {
-    this.movement?.update();
-    this.factory.tick(this.game.loop.delta);
+  update(_time: number, delta: number) {
+    this.movement?.update(delta);
+    this.factory.tick(delta);
   }
 }
