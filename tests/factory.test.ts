@@ -546,11 +546,12 @@ describe('sample factory placement', () => {
     expect(factory.entityAt(placed.originX + 7, placed.originY)).toBeGreaterThanOrEqual(0);
     expect(factory.entityAt(placed.originX + 8, placed.originY)).toBeGreaterThanOrEqual(0);
     expect(factory.entityAt(placed.originX + 8, placed.originY - 1)).toBeGreaterThanOrEqual(0);
-    expect(factory.entityAt(placed.originX + 2, placed.originY + 2)).toBeGreaterThanOrEqual(0);
+    expect(factory.entityAt(placed.originX + 2, placed.originY + 1)).toBeGreaterThanOrEqual(0);
+    expect(placed.originY + 1).toBe(world.spawn.tileY - 1);
 
     for (let i = 0; i < 360; i++) factory.step();
     const smelter = factory.getSmelter(factory.entityAt(placed.originX + 11, placed.originY));
-    const assembler = factory.getAssembler(factory.entityAt(placed.originX + 2, placed.originY + 2));
+    const assembler = factory.getAssembler(factory.entityAt(placed.originX + 2, placed.originY + 1));
     const underground = factory.getUnderground(factory.entityAt(placed.originX + 4, placed.originY));
     expect(underground.pairId).toBe(factory.entityAt(placed.originX + 7, placed.originY));
     expect(smelter.burning || smelter.progress > 0 || smelter.outputCount > 0 || smelter.inputCount > 0).toBe(true);
@@ -558,7 +559,7 @@ describe('sample factory placement', () => {
       assembler.progress > 0 ||
         assembler.output === 'bronze_pickaxe' ||
         assembler.inputs.some((slot) => slot.item === 'bronze') ||
-        factory.getContainer(factory.entityAt(placed.originX + 4, placed.originY + 2)).slots.length > 0,
+        factory.getContainer(factory.entityAt(placed.originX + 4, placed.originY + 1)).slots.length > 0,
     ).toBe(true);
   });
 });

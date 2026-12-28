@@ -127,7 +127,11 @@ export class GameScene extends Phaser.Scene {
     ], 118);
     const sample = placeSampleFactory(this.factory, worldData);
     this.factoryRenderer = new FactoryRenderer(this, this.factory, undefined, 'topdown');
-    this.hudFactory = this.add.text(10, 210, sample.message, { color: '#cfe0ff', fontSize: '12px' })
+    this.hudFactory = this.add.text(430, 108, sample.message, {
+      color: '#cfe0ff',
+      fontSize: '12px',
+      wordWrap: { width: 340 }
+    })
       .setScrollFactor(0)
       .setDepth(20);
 
@@ -292,8 +296,7 @@ export class GameScene extends Phaser.Scene {
     if (!this.hudFactory) return;
     const stats = this.factory.getTickStats();
     this.hudFactory.setText(
-      `Factory  entities ${stats.entityCount}  awake belts ${stats.awakeBelts}  ` +
-        `smelters ${stats.awakeSmelters}  assemblers ${stats.awakeAssemblers}  tick ${stats.simMs.toFixed(2)}ms`
+      `Factory ${stats.entityCount}  belts ${stats.awakeBelts}  smelters ${stats.awakeSmelters}  assemblers ${stats.awakeAssemblers}`
     );
   }
 
