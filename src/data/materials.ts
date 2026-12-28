@@ -76,7 +76,7 @@ export const materials: Record<string, Material> = {
   brass: { id: 'brass', name: 'brass', hardness: 3.5, meltingPoint: 930, tags: ['alloy', 'metal'] },
   pewter: { id: 'pewter', name: 'pewter', hardness: 1.8, meltingPoint: 230, tags: ['alloy', 'metal'] },
   steel: { id: 'steel', name: 'steel', hardness: 5.5, meltingPoint: 1425, tags: ['alloy', 'metal'] },
-  wood: { id: 'wood', name: 'wood', hardness: 2, meltingPoint: 0, tags: ['organic'] },
+  wood: { id: 'wood', name: 'wood', hardness: 2, meltingPoint: 0, tags: ['organic', 'fuel'] },
   stone: { id: 'stone', name: 'stone', hardness: 6, meltingPoint: 0, tags: ['stone'] },
   clay: { id: 'clay', name: 'clay', hardness: 1.5, meltingPoint: 0, tags: ['ceramic'] }
 };

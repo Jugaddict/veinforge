@@ -32,6 +32,20 @@ const TECH_JARGON = /\b(schema|json|null|undefined|enum|validation|invalid paylo
 
 export class CraftingEngine {
   craft(inputs: string[], heat: number, toolHardness: number): CraftResult {
+    // Factory smelters still call the original 1 copper + 1 tin helper with hardness 0.
+    if (this.isLegacyBronzePair(inputs)) {
+      if (heat > 1000) {
+        return {
+          success: true,
+          message: 'Copper and tin alloyed into bronze under heat.',
+          output: 'bronze',
+          outputs: [{ id: 'bronze', quantity: 1 }],
+          processId: 'alloy_bronze'
+        };
+      }
+      return this.fail('Copper and tin need heat to alloy. Place them in a furnace.');
+    }
+
     return this.attempt({
       inputs,
       heat,
@@ -87,6 +101,10 @@ export class CraftingEngine {
       outputs: process.outputs.map((entry) => ({ id: entry.item, quantity: entry.quantity })),
       processId: process.id
     };
+  }
+
+  private isLegacyBronzePair(inputs: string[]): boolean {
+    return inputs.length === 2 && inputs.includes('copper') && inputs.includes('tin');
   }
 
   private legacyTools(toolHardness: number): CraftToolInput[] {
