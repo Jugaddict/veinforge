@@ -10,6 +10,8 @@ import {
   type SeedInput
 } from '../systems/WorldGen';
 import { FactorySimulator } from '../systems/Factory';
+import { CraftingPanel } from '../ui/CraftingPanel';
+import { useCrafting } from '../ui/useCrafting';
 
 interface GameSceneData {
   seed?: SeedInput;
@@ -18,6 +20,8 @@ interface GameSceneData {
 export class GameScene extends Phaser.Scene {
   private movement?: MovementController;
   private crafting = new CraftingEngine();
+  private craftingHook = useCrafting(this.crafting);
+  private craftingPanel?: CraftingPanel;
   private world?: WorldGenerator;
   private factory = new FactorySimulator();
   private inventory: Record<string, number> = { copper: 0, tin: 0, wood: 0 };
@@ -49,16 +53,79 @@ export class GameScene extends Phaser.Scene {
     this.cameras.main.setBounds(0, 0, size.width, size.height);
     this.cameras.main.setBackgroundColor(0x87b7d9);
 
-    this.add.rectangle(168, 108, 336, 196, 0x101418, 0.58).setScrollFactor(0).setDepth(19);
+    this.add.rectangle(210, 112, 420, 224, 0x101418, 0.55).setScrollFactor(0).setDepth(19);
+    this.add.rectangle(610, 70, 370, 124, 0x101418, 0.55).setScrollFactor(0).setDepth(19);
     this.add.text(10, 10, 'Veinforge v0.1 - Arrows to move/jump', { color: '#fff' }).setScrollFactor(0).setDepth(20);
-    this.hudSeed = this.add.text(10, 70, '', { color: '#ccc', fontSize: '13px' }).setScrollFactor(0).setDepth(20);
-    this.hudInventory = this.add.text(10, 90, '', { color: '#f4f0e6', fontSize: '13px' }).setScrollFactor(0).setDepth(20);
-    this.hudPrompt = this.add.text(10, 110, '', { color: '#ffe08a', fontSize: '13px' }).setScrollFactor(0).setDepth(20);
-    this.hudStatus = this.add.text(10, 170, 'E mine/salvage · N new seed · P enter seed', { color: '#f4f0e6', fontSize: '12px' }).setScrollFactor(0).setDepth(20);
 
-    const result = this.crafting.craft(['copper', 'tin'], 1100, 3);
-    this.add.text(10, 40, `Craft: ${result.message}`, { color: result.success ? '#0f0' : '#f00' }).setScrollFactor(0).setDepth(20);
-    this.add.text(10, 190, this.factory.addMachine('smelter'), { color: '#aaf' }).setScrollFactor(0).setDepth(20);
+    this.craftingPanel = new CraftingPanel(this, this.craftingHook);
+    this.craftingPanel.attempt({
+      inputs: [
+        { id: 'copper', quantity: 9 },
+        { id: 'tin', quantity: 1 }
+      ],
+      heat: 1100,
+      station: 'furnace',
+      tools: ['copper_tongs', 'clay_crucible']
+    });
+    this.craftingPanel.addActions([
+      {
+        label: 'Alloy bronze (9 copper + 1 tin, furnace)',
+        request: {
+          inputs: [
+            { id: 'copper', quantity: 9 },
+            { id: 'tin', quantity: 1 }
+          ],
+          heat: 1100,
+          station: 'furnace',
+          tools: ['copper_tongs', 'clay_crucible']
+        }
+      },
+      {
+        label: 'Alloy bronze with no heat',
+        request: {
+          inputs: [
+            { id: 'copper', quantity: 9 },
+            { id: 'tin', quantity: 1 }
+          ],
+          heat: 0,
+          tools: ['copper_tongs', 'clay_crucible']
+        }
+      },
+      {
+        label: 'Alloy steel (iron + carbon, forge)',
+        request: {
+          inputs: [
+            { id: 'iron', quantity: 1 },
+            { id: 'carbon', quantity: 1 }
+          ],
+          heat: 1300,
+          station: 'forge',
+          tools: ['iron_tongs', 'clay_crucible']
+        }
+      },
+      {
+        label: 'Mine iron ore with bronze pickaxe',
+        request: {
+          inputs: ['iron_ore'],
+          tools: ['bronze_pickaxe'],
+          processId: 'mine_iron_ore'
+        }
+      }
+    ], 118);
+    this.add.text(10, 210, this.factory.addMachine('smelter'), { color: '#cfe0ff' }).setScrollFactor(0).setDepth(20);
+
+    this.hudSeed = this.add.text(430, 16, '', {
+      color: '#f4f0e6',
+      fontSize: '12px',
+      wordWrap: { width: 350 }
+    }).setScrollFactor(0).setDepth(20);
+    this.hudInventory = this.add.text(430, 48, '', { color: '#f4f0e6', fontSize: '12px' }).setScrollFactor(0).setDepth(20);
+    this.hudPrompt = this.add.text(430, 68, '', { color: '#ffe08a', fontSize: '12px' }).setScrollFactor(0).setDepth(20);
+    this.hudStatus = this.add.text(430, 88, 'E mine/salvage · N new seed · P enter seed', {
+      color: '#f4f0e6',
+      fontSize: '12px',
+      wordWrap: { width: 350 }
+    }).setScrollFactor(0).setDepth(20);
 
     this.movement = new MovementController(this, spawn.x, spawn.y);
     const player = this.movement.getPlayer();
@@ -109,6 +176,7 @@ export class GameScene extends Phaser.Scene {
   getWorld() { return this.world; }
   getInventory() { return { ...this.inventory }; }
   getFactory() { return this.factory; }
+  getCraftingPanel() { return this.craftingPanel; }
 
   private applyHarvest(result: HarvestResult) {
     if (result.ok && result.kind) {

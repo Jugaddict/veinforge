@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://veinforge.local/contracts/item.schema.json",
+  "title": "Veinforge Item",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "name", "kind", "materialId"],
+  "properties": {
+    "id": { "type": "string", "minLength": 1 },
+    "name": { "type": "string", "minLength": 1 },
+    "kind": {
+      "type": "string",
+      "enum": ["ore", "ingot", "alloy", "fuel", "tool", "station", "mold", "organic", "ceramic", "stone"]
+    },
+    "materialId": { "type": "string", "minLength": 1 },
+    "hardness": { "type": "number", "minimum": 0, "maximum": 10 },
+    "tier": { "type": "integer", "minimum": 0 },
+    "category": { "type": "string", "minLength": 1 },
+    "capabilities": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "uniqueItems": true
+    },
+    "maxHeat": { "type": "number", "minimum": 0 },
+    "stackable": { "type": "boolean" }
+  }
+}

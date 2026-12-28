@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://veinforge.local/contracts/process.schema.json",
+  "title": "Veinforge Process",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "name",
+    "kind",
+    "inputs",
+    "outputs",
+    "minHeat",
+    "stations",
+    "requiredTools",
+    "strict"
+  ],
+  "properties": {
+    "id": { "type": "string", "minLength": 1 },
+    "name": { "type": "string", "minLength": 1 },
+    "kind": {
+      "type": "string",
+      "enum": ["mine", "smelt", "alloy", "cast", "forge"]
+    },
+    "inputs": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["material", "quantity"],
+        "properties": {
+          "material": { "type": "string", "minLength": 1 },
+          "quantity": { "type": "number", "exclusiveMinimum": 0 },
+          "aliases": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    },
+    "outputs": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["item", "quantity"],
+        "properties": {
+          "item": { "type": "string", "minLength": 1 },
+          "quantity": { "type": "number", "exclusiveMinimum": 0 }
+        }
+      }
+    },
+    "ratios": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["material", "minFraction", "maxFraction"],
+        "properties": {
+          "material": { "type": "string", "minLength": 1 },
+          "minFraction": { "type": "number", "minimum": 0, "maximum": 1 },
+          "maxFraction": { "type": "number", "minimum": 0, "maximum": 1 }
+        }
+      }
+    },
+    "minHeat": { "type": "number", "minimum": 0 },
+    "stations": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "requiredTools": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["category", "minTier", "minHardness"],
+        "properties": {
+          "category": { "type": "string", "minLength": 1 },
+          "minTier": { "type": "integer", "minimum": 0 },
+          "minHardness": { "type": "number", "minimum": 0 },
+          "capabilities": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    },
+    "workpieceHardness": { "type": "number", "minimum": 0, "maximum": 10 },
+    "hardnessMode": { "type": "string", "enum": ["meet", "exceed"] },
+    "strict": { "type": "boolean" }
+  }
+}
