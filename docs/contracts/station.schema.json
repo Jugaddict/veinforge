@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://veinforge.local/contracts/station.schema.json",
+  "title": "Veinforge Station",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "name", "maxHeat"],
+  "properties": {
+    "id": { "type": "string", "minLength": 1 },
+    "name": { "type": "string", "minLength": 1 },
+    "maxHeat": { "type": "number", "minimum": 0 }
+  }
+}
